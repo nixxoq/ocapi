@@ -91,7 +91,7 @@
 95 stdcall CreatePrivateObjectSecurityEx(ptr ptr ptr ptr long long ptr ptr)
 96 stdcall CreatePrivateObjectSecurityWithMultipleInheritance(ptr ptr ptr ptr long long long ptr ptr)
 97 stdcall CreateProcessAsUserA(long str str ptr ptr long long ptr str ptr ptr)
-98 stdcall CreateProcessAsUserW(long str str ptr ptr long long ptr str ptr ptr)
+98 stdcall CreateProcessAsUserW(long str str ptr ptr long long ptr str ptr ptr) CreateProcessAsUserWInternal
 99 stdcall CreateProcessWithLogonW(wstr wstr wstr long wstr wstr long ptr wstr ptr ptr)
 102 stdcall CreateServiceA(long str str long long long long str str ptr str str str)
 103 stdcall CreateServiceW(long wstr wstr long long long long wstr wstr ptr wstr wstr wstr)
@@ -172,7 +172,7 @@
 179 stdcall DestroyPrivateObjectSecurity(ptr)
 180 stdcall DuplicateEncryptionInfoFile(wstr wstr long long ptr)
 181 stdcall DuplicateToken(long long ptr)
-182 stdcall DuplicateTokenEx(long long ptr long long ptr)
+182 stdcall DuplicateTokenEx(long long ptr long long ptr) DuplicateTokenExInternal
 183 stdcall ElfBackupEventLogFileA(long ptr)
 184 stdcall ElfBackupEventLogFileW(long ptr)
 185 stdcall ElfChangeNotify(long long)

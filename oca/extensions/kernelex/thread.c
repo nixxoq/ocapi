@@ -1604,14 +1604,14 @@ OpenThread(IN DWORD dwDesiredAccess,
     OBJECT_ATTRIBUTES ObjectAttributes;
     CLIENT_ID ClientId;
 	
-	if(dwDesiredAccess & THREAD_QUERY_LIMITED_INFORMATION)
+	if (dwDesiredAccess & THREAD_QUERY_LIMITED_INFORMATION)
 	{
-		dwDesiredAccess |= THREAD_QUERY_INFORMATION;
+		dwDesiredAccess = (dwDesiredAccess & ~THREAD_QUERY_LIMITED_INFORMATION) | THREAD_QUERY_INFORMATION;
 	}
 
-	if(dwDesiredAccess & THREAD_SET_LIMITED_INFORMATION)
+	if (dwDesiredAccess & THREAD_SET_LIMITED_INFORMATION)
 	{
-		dwDesiredAccess |= THREAD_SET_INFORMATION;
+		dwDesiredAccess = (dwDesiredAccess & ~THREAD_SET_LIMITED_INFORMATION) | THREAD_SET_INFORMATION;
 	}	
 
     ClientId.UniqueProcess = 0;
