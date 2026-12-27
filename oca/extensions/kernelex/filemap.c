@@ -130,6 +130,8 @@ CreateFileMappingWInternal(HANDLE hFile,
     LARGE_INTEGER LocalSize;
     PLARGE_INTEGER SectionSize = NULL;
     ULONG Attributes;
+    HANDLE hPrivDir = NULL;
+    UNICODE_STRING PrivSectionName;
 	
     /* Set default access */
     DesiredAccess = STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ;
@@ -199,6 +201,27 @@ CreateFileMappingWInternal(HANDLE hFile,
         }
     }
 
+    /*
+     * On NT 5.2, ObInsertObject drops SecurityDescriptor on unnamed sections
+     * (ObjectName == NULL). Giving the section a name inside a private unnamed
+     * Object Directory lets NT 5.2 enforce the caller's DACL (required by
+     * Chromium PlatformSharedMemoryRegion::Take(kReadOnly)) without touching
+     * \BaseNamedObjects, which is inaccessible to S-1-0-0 sandboxed renderers.
+     */
+    if (lpName == NULL &&
+        ObjectAttributes != NULL &&
+        ObjectAttributes->SecurityDescriptor != NULL)
+    {
+        OBJECT_ATTRIBUTES DirOa;
+        InitializeObjectAttributes(&DirOa, NULL, 0, NULL, NULL);
+        if (NT_SUCCESS(NtCreateDirectoryObject(&hPrivDir, DIRECTORY_ALL_ACCESS, &DirOa)))
+        {
+            RtlInitUnicodeString(&PrivSectionName, L"s");
+            LocalAttributes.RootDirectory = hPrivDir;
+            LocalAttributes.ObjectName = &PrivSectionName;
+        }
+    }
+
     /* Now create the actual section */
     Status = NtCreateSection(&SectionHandle,
                              DesiredAccess,
@@ -207,6 +230,70 @@ CreateFileMappingWInternal(HANDLE hFile,
                              flProtect,
                              Attributes,
                              hFile);
+    if (!NT_SUCCESS(Status) &&
+        lpName == NULL &&
+        ObjectAttributes != NULL &&
+        ObjectAttributes->SecurityDescriptor != NULL)
+    {
+        SECURITY_DESCRIPTOR AbsSd;
+        OBJECT_ATTRIBUTES FallbackAttributes = *ObjectAttributes;
+        PSID Owner = NULL;
+        PSID Group = NULL;
+        PACL Dacl = NULL;
+        BOOLEAN OwnerDefaulted = FALSE;
+        BOOLEAN GroupDefaulted = FALSE;
+        BOOLEAN DaclPresent = FALSE;
+        BOOLEAN DaclDefaulted = FALSE;
+
+        /* Preserve Owner/Group/DACL while stripping Vista+ mandatory-label SACL. */
+        if (NT_SUCCESS(RtlCreateSecurityDescriptor(&AbsSd, SECURITY_DESCRIPTOR_REVISION)))
+        {
+            if (NT_SUCCESS(RtlGetOwnerSecurityDescriptor(ObjectAttributes->SecurityDescriptor,
+                                                         &Owner,
+                                                         &OwnerDefaulted)) && Owner != NULL)
+            {
+                RtlSetOwnerSecurityDescriptor(&AbsSd, Owner, OwnerDefaulted);
+            }
+            if (NT_SUCCESS(RtlGetGroupSecurityDescriptor(ObjectAttributes->SecurityDescriptor,
+                                                         &Group,
+                                                         &GroupDefaulted)) && Group != NULL)
+            {
+                RtlSetGroupSecurityDescriptor(&AbsSd, Group, GroupDefaulted);
+            }
+            if (NT_SUCCESS(RtlGetDaclSecurityDescriptor(ObjectAttributes->SecurityDescriptor,
+                                                        &DaclPresent,
+                                                        &Dacl,
+                                                        &DaclDefaulted)) && DaclPresent)
+            {
+                RtlSetDaclSecurityDescriptor(&AbsSd, TRUE, Dacl, DaclDefaulted);
+            }
+
+            FallbackAttributes.SecurityDescriptor = &AbsSd;
+            Status = NtCreateSection(&SectionHandle,
+                                     DesiredAccess,
+                                     &FallbackAttributes,
+                                     SectionSize,
+                                     flProtect,
+                                     Attributes,
+                                     hFile);
+        }
+
+        if (!NT_SUCCESS(Status))
+        {
+            FallbackAttributes.SecurityDescriptor = NULL;
+            Status = NtCreateSection(&SectionHandle,
+                                     DesiredAccess,
+                                     &FallbackAttributes,
+                                     SectionSize,
+                                     flProtect,
+                                     Attributes,
+                                     hFile);
+        }
+    }
+    if (hPrivDir != NULL)
+    {
+        NtClose(hPrivDir);
+    }
     if (!NT_SUCCESS(Status))
     {
         /* We failed */
@@ -229,6 +316,49 @@ CreateFileMappingWInternal(HANDLE hFile,
 /*
  * @implemented
  */
+static PFN_CreateFileMappingW g_OrigCreateFileMappingW = NULL;
+
+static HANDLE
+WINAPI
+CreateFileMappingWDetour(HANDLE hFile,
+                         LPSECURITY_ATTRIBUTES lpFileMappingAttributes,
+                         DWORD flProtect,
+                         DWORD dwMaximumSizeHigh,
+                         DWORD dwMaximumSizeLow,
+                         LPCWSTR lpName)
+{
+    HANDLE hMap;
+
+    hMap = g_OrigCreateFileMappingW(hFile,
+                                    lpFileMappingAttributes,
+                                    flProtect,
+                                    dwMaximumSizeHigh,
+                                    dwMaximumSizeLow,
+                                    lpName);
+    if (hMap == NULL &&
+        lpName == NULL &&
+        lpFileMappingAttributes != NULL &&
+        lpFileMappingAttributes->lpSecurityDescriptor != NULL)
+    {
+        DWORD LastErr = GetLastError();
+        if (LastErr == ERROR_ACCESS_DENIED ||
+            LastErr == ERROR_PATH_NOT_FOUND ||
+            LastErr == ERROR_INVALID_HANDLE)
+        {
+            hMap = CreateFileMappingWInternal(hFile,
+                                              lpFileMappingAttributes,
+                                              flProtect,
+                                              dwMaximumSizeHigh,
+                                              dwMaximumSizeLow,
+                                              NULL);
+            if (hMap == NULL)
+                SetLastError(LastErr);
+        }
+    }
+
+    return hMap;
+}
+
 HANDLE
 WINAPI
 CreateFileMappingW(HANDLE hFile,
@@ -238,53 +368,140 @@ CreateFileMappingW(HANDLE hFile,
                    DWORD dwMaximumSizeLow,
                    LPCWSTR lpName)
 {
-	LPCWSTR newName;
-    FARPROC proc;	
-	
-	//Hack for chrome 110+ work
-	if(hFile == INVALID_HANDLE_VALUE && 
-	   lpFileMappingAttributes != NULL &&
-	   flProtect == PAGE_READWRITE &&
-	   dwMaximumSizeHigh == 0 &&
-	   lpName == NULL)
-	{
-		newName = CreateNewFallbackMappingName();
-		lpName = newName;
-		//HeapFree(GetProcessHeap(), 0, newName);	
-	}	
-
-    /* tenta obter handle já carregado, se não existir carrega */
-    hKernel32 = GetModuleHandleW(L"kernel32.dll");
-    if (hKernel32 == NULL) {
-        hKernel32 = LoadLibraryW(L"kernel32.dll");
-        if (hKernel32 == NULL) {
-            /* falha ao carregar kernel32 (muito improvável) */
-            goto implDefault;
-        }
+    if (g_OrigCreateFileMappingW)
+    {
+        return CreateFileMappingWDetour(hFile,
+                                        lpFileMappingAttributes,
+                                        flProtect,
+                                        dwMaximumSizeHigh,
+                                        dwMaximumSizeLow,
+                                        lpName);
     }
 
-    proc = GetProcAddress(hKernel32, "CreateFileMappingWNative");
-    if (proc) {
-		orig_CreateFileMappingW = (PFN_CreateFileMappingW)proc;	
-		return orig_CreateFileMappingW(
-			hFile,
-			lpFileMappingAttributes,
-			flProtect,
-			dwMaximumSizeHigh,
-			dwMaximumSizeLow,
-			lpName
-		);		
-	}else{
-		goto implDefault;
-	}	
-	
-implDefault:
-    return CreateFileMappingWInternal(hFile, 
-									  lpFileMappingAttributes,
-									  flProtect,
-									  dwMaximumSizeHigh,
-									  dwMaximumSizeLow,
-									  lpName);
+    return CreateFileMappingWInternal(hFile,
+                                      lpFileMappingAttributes,
+                                      flProtect,
+                                      dwMaximumSizeHigh,
+                                      dwMaximumSizeLow,
+                                      lpName);
+}
+
+
+// fixme: need to check this hook for x86 only too
+VOID
+NTAPI
+KernelexHookCreateFileMappingW(VOID)
+{
+    HMODULE hK32;
+    PBYTE Target;
+    PVOID Trampoline = NULL;
+    SIZE_T RegionSize = 4096;
+    SIZE_T CopyLen = 0;
+    PVOID ProtectBase;
+    SIZE_T ProtectSize;
+    ULONG OldProtect = 0;
+    NTSTATUS Status;
+
+    if (g_OrigCreateFileMappingW != NULL)
+        return;
+
+    hK32 = GetModuleHandleW(L"kernel32.dll");
+    if (!hK32)
+        return;
+
+    Target = (PBYTE)GetProcAddress(hK32, "CreateFileMappingW");
+    if (!Target || Target == (PBYTE)CreateFileMappingW || Target == (PBYTE)CreateFileMappingWDetour)
+        return;
+
+#if defined(_M_AMD64)
+    /* Match Win2003 x64 kernel32!CreateFileMappingW prologue:
+     * 48 8B C4              mov rax, rsp
+     * 48 81 EC xx xx xx xx  sub rsp, imm32
+     * 48 89 58 F8           mov [rax-8], rbx
+     */
+    if (Target[0] == 0x48 && Target[1] == 0x8B && Target[2] == 0xC4 &&
+        Target[3] == 0x48 && Target[4] == 0x81 && Target[5] == 0xEC &&
+        Target[10] == 0x48 && Target[11] == 0x89 && Target[12] == 0x58 && Target[13] == 0xF8)
+    {
+        CopyLen = 14;
+    }
+#elif defined(_M_IX86) // fixme: need to check this hook for x86 only too
+    if (Target[0] == 0x8B && Target[1] == 0xFF && Target[2] == 0x55 &&
+        Target[3] == 0x8B && Target[4] == 0xEC)
+    {
+        CopyLen = 5;
+    }
+#endif
+
+    if (CopyLen == 0)
+        return;
+
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(),
+                                     &Trampoline,
+                                     0,
+                                     &RegionSize,
+                                     MEM_COMMIT | MEM_RESERVE,
+                                     PAGE_EXECUTE_READWRITE);
+    if (!NT_SUCCESS(Status) || !Trampoline)
+        return;
+
+    RtlCopyMemory(Trampoline, Target, CopyLen);
+#if defined(_M_AMD64)
+    {
+        PBYTE Jmp = (PBYTE)Trampoline + CopyLen;
+        ULONG_PTR ResumeAddr = (ULONG_PTR)(Target + CopyLen);
+        /* FF 25 00 00 00 00 <abs64>: jmp qword ptr [rip+0], preserves RAX */
+        Jmp[0] = 0xFF;
+        Jmp[1] = 0x25;
+        Jmp[2] = 0x00;
+        Jmp[3] = 0x00;
+        Jmp[4] = 0x00;
+        Jmp[5] = 0x00;
+        RtlCopyMemory(Jmp + 6, &ResumeAddr, sizeof(ResumeAddr));
+    }
+#elif defined(_M_IX86)
+    {
+        PBYTE Jmp = (PBYTE)Trampoline + CopyLen;
+        LONG Rel = (LONG)((ULONG_PTR)(Target + CopyLen) - ((ULONG_PTR)Jmp + 5));
+        Jmp[0] = 0xE9;
+        RtlCopyMemory(Jmp + 1, &Rel, sizeof(Rel));
+    }
+#endif
+
+    NtFlushInstructionCache(NtCurrentProcess(), Trampoline, 32);
+    ProtectBase = Trampoline;
+    ProtectSize = RegionSize;
+    NtProtectVirtualMemory(NtCurrentProcess(), &ProtectBase, &ProtectSize, PAGE_EXECUTE_READ, &OldProtect);
+
+    g_OrigCreateFileMappingW = (PFN_CreateFileMappingW)Trampoline;
+
+    ProtectBase = Target;
+    ProtectSize = 16;
+    Status = NtProtectVirtualMemory(NtCurrentProcess(), &ProtectBase, &ProtectSize, PAGE_EXECUTE_READWRITE, &OldProtect);
+    if (!NT_SUCCESS(Status))
+        return;
+
+#if defined(_M_AMD64)
+    {
+        ULONG_PTR Dest = (ULONG_PTR)CreateFileMappingWDetour;
+        Target[0] = 0x48;
+        Target[1] = 0xB8;
+        RtlCopyMemory(Target + 2, &Dest, sizeof(Dest));
+        Target[10] = 0xFF;
+        Target[11] = 0xE0;
+        Target[12] = 0x90;
+        Target[13] = 0x90;
+    }
+#elif defined(_M_IX86)
+    {
+        LONG Rel = (LONG)((ULONG_PTR)CreateFileMappingWDetour - ((ULONG_PTR)Target + 5));
+        Target[0] = 0xE9;
+        RtlCopyMemory(Target + 1, &Rel, sizeof(Rel));
+    }
+#endif
+
+    NtFlushInstructionCache(NtCurrentProcess(), Target, 16);
+    NtProtectVirtualMemory(NtCurrentProcess(), &ProtectBase, &ProtectSize, OldProtect, &OldProtect);
 }
 
 /*
@@ -311,6 +528,8 @@ CreateFileMappingNumaW(
     LARGE_INTEGER LocalSize;
     PLARGE_INTEGER SectionSize = NULL;
     ULONG Attributes;
+    HANDLE hPrivDir = NULL;
+    UNICODE_STRING PrivSectionName;
 
     /* Set default access */
     DesiredAccess = STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ;
@@ -379,6 +598,27 @@ CreateFileMappingNumaW(
             return NULL;
         }
     }
+
+    /*
+     * On NT 5.2, ObInsertObject drops SecurityDescriptor on unnamed sections
+     * (ObjectName == NULL). Giving the section a name inside a private unnamed
+     * Object Directory lets NT 5.2 enforce the caller's DACL (required by
+     * Chromium PlatformSharedMemoryRegion::Take(kReadOnly)) without touching
+     * \BaseNamedObjects, which is inaccessible to S-1-0-0 sandboxed renderers.
+     */
+    if (lpName == NULL &&
+        ObjectAttributes != NULL &&
+        ObjectAttributes->SecurityDescriptor != NULL)
+    {
+        OBJECT_ATTRIBUTES DirOa;
+        InitializeObjectAttributes(&DirOa, NULL, 0, NULL, NULL);
+        if (NT_SUCCESS(NtCreateDirectoryObject(&hPrivDir, DIRECTORY_ALL_ACCESS, &DirOa)))
+        {
+            RtlInitUnicodeString(&PrivSectionName, L"s");
+            LocalAttributes.RootDirectory = hPrivDir;
+            LocalAttributes.ObjectName = &PrivSectionName;
+        }
+    }
 	
 	if ( nndPreferred != -1 )
 		flProtect |= nndPreferred + 1;
@@ -391,6 +631,70 @@ CreateFileMappingNumaW(
                              flProtect,
                              Attributes,
                              hFile);
+    if (!NT_SUCCESS(Status) &&
+        lpName == NULL &&
+        ObjectAttributes != NULL &&
+        ObjectAttributes->SecurityDescriptor != NULL)
+    {
+        SECURITY_DESCRIPTOR AbsSd;
+        OBJECT_ATTRIBUTES FallbackAttributes = *ObjectAttributes;
+        PSID Owner = NULL;
+        PSID Group = NULL;
+        PACL Dacl = NULL;
+        BOOLEAN OwnerDefaulted = FALSE;
+        BOOLEAN GroupDefaulted = FALSE;
+        BOOLEAN DaclPresent = FALSE;
+        BOOLEAN DaclDefaulted = FALSE;
+
+        /* Preserve Owner/Group/DACL while stripping Vista+ mandatory-label SACL. */
+        if (NT_SUCCESS(RtlCreateSecurityDescriptor(&AbsSd, SECURITY_DESCRIPTOR_REVISION)))
+        {
+            if (NT_SUCCESS(RtlGetOwnerSecurityDescriptor(ObjectAttributes->SecurityDescriptor,
+                                                         &Owner,
+                                                         &OwnerDefaulted)) && Owner != NULL)
+            {
+                RtlSetOwnerSecurityDescriptor(&AbsSd, Owner, OwnerDefaulted);
+            }
+            if (NT_SUCCESS(RtlGetGroupSecurityDescriptor(ObjectAttributes->SecurityDescriptor,
+                                                         &Group,
+                                                         &GroupDefaulted)) && Group != NULL)
+            {
+                RtlSetGroupSecurityDescriptor(&AbsSd, Group, GroupDefaulted);
+            }
+            if (NT_SUCCESS(RtlGetDaclSecurityDescriptor(ObjectAttributes->SecurityDescriptor,
+                                                        &DaclPresent,
+                                                        &Dacl,
+                                                        &DaclDefaulted)) && DaclPresent)
+            {
+                RtlSetDaclSecurityDescriptor(&AbsSd, TRUE, Dacl, DaclDefaulted);
+            }
+
+            FallbackAttributes.SecurityDescriptor = &AbsSd;
+            Status = NtCreateSection(&SectionHandle,
+                                     DesiredAccess,
+                                     &FallbackAttributes,
+                                     SectionSize,
+                                     flProtect,
+                                     Attributes,
+                                     hFile);
+        }
+
+        if (!NT_SUCCESS(Status))
+        {
+            FallbackAttributes.SecurityDescriptor = NULL;
+            Status = NtCreateSection(&SectionHandle,
+                                     DesiredAccess,
+                                     &FallbackAttributes,
+                                     SectionSize,
+                                     flProtect,
+                                     Attributes,
+                                     hFile);
+        }
+    }
+    if (hPrivDir != NULL)
+    {
+        NtClose(hPrivDir);
+    }
     if (!NT_SUCCESS(Status))
     {
         /* We failed */
