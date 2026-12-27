@@ -30,91 +30,76 @@ extern BOOL RegInitialize(VOID);
 extern BOOL RegCleanup(VOID);
 void InitializeCriticalForLocaleInfo();
 void init_locale(void);
+// fixme: remove this function when the hardcoded "--no-sandbox" value will be removed
+VOID NTAPI KernelexHookCreateFileMappingW(VOID);
 
-// Code from EAZY BLACK
 NTSTATUS WINAPI BasepChromeSandboxWorkaround() {
-	NTSTATUS Status;
+    NTSTATUS Status;
     HANDLE BaseNamedObjectsHandle = NULL;
     HANDLE DirectoryHandle = NULL;
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING DirectoryName;
     UNICODE_STRING BaseNamedObjectsPath;
     SECURITY_DESCRIPTOR SecurityDescriptor;
-	WCHAR BaseNamedObjectsWchar[40];
-	WCHAR BaseNamedObjectsUntrustedWchar[40];
-	
-    BYTE UntrustedSidBuffer[] = {1, 1, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0};
-    BYTE SaclBuffer[sizeof(UntrustedSidBuffer) + sizeof(ACL) + sizeof(ACE_HEADER) + sizeof(ACCESS_MASK)];
-    PSID UntrustedSid;
-    PACL Sacl;
-	DWORD SessionId;
-	
-	DbgPrint("BasepChromeSandboxWorkaround called\n");
-	
-	if (!ProcessIdToSessionId(GetCurrentProcessId(), &SessionId))
-        return HRESULT_FROM_WIN32(GetLastError());
-    
-    if (SessionId == 0) { // XP
-        RtlInitUnicodeString(&BaseNamedObjectsPath, L"\\BaseNamedObjects"); // &BaseNamedObjectsWchar);
-        RtlInitUnicodeString(&DirectoryName, L"\\BaseNamedObjects\\Untrusted"); //&BaseNamedObjectsUntrustedWchar);
+    WCHAR BaseNamedObjectsWchar[48];
+    WCHAR BaseNamedObjectsUntrustedWchar[64];
+    DWORD SessionId;
+
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &SessionId))
+        return STATUS_SUCCESS;
+
+    if (SessionId == 0) {
+        RtlInitUnicodeString(&BaseNamedObjectsPath, L"\\BaseNamedObjects");
+        RtlInitUnicodeString(&DirectoryName, L"\\BaseNamedObjects\\Untrusted");
     } else {
-        swprintf(BaseNamedObjectsWchar, L"\\Sessions\\%i\\BaseNamedObjects", SessionId);
-        swprintf(BaseNamedObjectsUntrustedWchar, L"\\Sessions\\%i\\BaseNamedObjects\\Untrusted", SessionId);
+        swprintf(BaseNamedObjectsWchar, L"\\Sessions\\%lu\\BaseNamedObjects", SessionId);
+        swprintf(BaseNamedObjectsUntrustedWchar, L"\\Sessions\\%lu\\BaseNamedObjects\\Untrusted", SessionId);
         RtlInitUnicodeString(&BaseNamedObjectsPath, BaseNamedObjectsWchar);
         RtlInitUnicodeString(&DirectoryName, BaseNamedObjectsUntrustedWchar);
     }
-	
-    //RtlInitUnicodeString(&BaseNamedObjectsPath, BaseNamedObjectsWchar);
+
     InitializeObjectAttributes(
         &ObjectAttributes,
         &BaseNamedObjectsPath,
         OBJ_CASE_INSENSITIVE,
         NULL,
         NULL);
-	
+
     Status = NtOpenDirectoryObject(
         &BaseNamedObjectsHandle,
-        DIRECTORY_ALL_ACCESS & ~(STANDARD_RIGHTS_REQUIRED),
+        DIRECTORY_CREATE_SUBDIRECTORY | DIRECTORY_QUERY,
         &ObjectAttributes);
-	
-    if (!NT_SUCCESS(Status)) {
-        DbgPrint("NtOpenDirectoryObject(%ws) failed: %i\n", &BaseNamedObjectsWchar, Status);
+
+    if (!NT_SUCCESS(Status))
         return STATUS_SUCCESS;
-    }
-	
-    //RtlInitUnicodeString(&DirectoryName, BaseNamedObjectsUntrustedWchar);
-	
-    UntrustedSid = (PSID)UntrustedSidBuffer;
-    Sacl = (PACL)SaclBuffer;
-    Status = RtlCreateAcl(Sacl, sizeof(SaclBuffer), ACL_REVISION);
-	if (!NT_SUCCESS(Status)) goto end;
-    Status = RtlAddMandatoryAce(Sacl, ACL_REVISION, 0, (ULONG)UntrustedSid, SYSTEM_MANDATORY_LABEL_ACE_TYPE, 0);
-    if (!NT_SUCCESS(Status)) goto end;
+
     Status = RtlCreateSecurityDescriptor(&SecurityDescriptor, SECURITY_DESCRIPTOR_REVISION);
-    if (!NT_SUCCESS(Status)) goto end;
+    if (!NT_SUCCESS(Status))
+        goto end;
+
     Status = RtlSetDaclSecurityDescriptor(&SecurityDescriptor, TRUE, NULL, FALSE);
-    if (!NT_SUCCESS(Status)) goto end;
-    Status = RtlSetSaclSecurityDescriptor(&SecurityDescriptor, TRUE, Sacl, FALSE);
-    if (!NT_SUCCESS(Status)) goto end;
-	
-	InitializeObjectAttributes(
+    if (!NT_SUCCESS(Status))
+        goto end;
+
+    InitializeObjectAttributes(
         &ObjectAttributes,
         &DirectoryName,
         OBJ_CASE_INSENSITIVE | OBJ_OPENIF,
         NULL,
-        &SecurityDescriptor
-    );
+        &SecurityDescriptor);
 
     Status = NtCreateDirectoryObject(
         &DirectoryHandle,
         DIRECTORY_ALL_ACCESS,
         &ObjectAttributes);
-	
+    if (NT_SUCCESS(Status) && DirectoryHandle != NULL)
+        NtClose(DirectoryHandle);
+
 end:
     if (BaseNamedObjectsHandle != NULL)
         NtClose(BaseNamedObjectsHandle);
-	
-	return Status;
+
+    return STATUS_SUCCESS;
 }
 
 BOOL
@@ -168,6 +153,9 @@ BaseDllInitialize(
 				HeapFree(GetProcessHeap(), 0, EnvVar);
 			}
 			
+            // fixme: remove this function when the hardcoded "--no-sandbox" value will be removed
+            KernelexHookCreateFileMappingW();
+
             Status = BasepChromeSandboxWorkaround();
             if (!NT_SUCCESS(Status))
                 DbgPrint("BasepChromeSandboxWorkaround failed with status %i\n", Status);
