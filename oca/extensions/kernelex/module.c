@@ -141,6 +141,206 @@ failed:
 }
 
 /******************************************************************
+ *      ResolveApiSetFallbackW
+ *
+ * Inside locked-down Chromium/Opera S-1-0-0 sandboxed renderers, disk opens
+ * of physical System32 API-set forwarder DLLs (e.g. api-ms-win-core-realtime-l1-1-1.dll)
+ * fail with ERROR_MOD_NOT_FOUND / ERROR_ACCESS_DENIED after LowerToken().
+ * On Windows 10 these resolve virtually in-memory with zero filesystem I/O.
+ * Only invoked when normal disk loading has already failed.
+ */
+static HMODULE
+ResolveApiSetFallbackW(
+    IN LPCWSTR Name)
+{
+    LPCWSTR Base;
+    LPCWSTR Slash;
+    LPCWSTR HostDll = NULL;
+    HMODULE Mod = NULL;
+
+    if (!Name || !Name[0])
+        return NULL;
+
+    Base = Name;
+    Slash = wcsrchr(Base, L'\\');
+    if (Slash)
+        Base = Slash + 1;
+    Slash = wcsrchr(Base, L'/');
+    if (Slash)
+        Base = Slash + 1;
+
+    if (_wcsnicmp(Base, L"api-ms-win-core-winrt-", 22) == 0)
+        HostDll = L"combase.dll";
+    else if (_wcsnicmp(Base, L"api-ms-win-core-com-", 20) == 0)
+        HostDll = L"ole32.dll";
+    else if (_wcsnicmp(Base, L"api-ms-win-core-", 16) == 0)
+        HostDll = L"kernelex.dll";
+    else if (_wcsnicmp(Base, L"api-ms-win-power-", 17) == 0)
+        HostDll = L"powrprof.dll";
+    else if (_wcsnicmp(Base, L"api-ms-win-security-", 20) == 0)
+        HostDll = L"advapi32.dll";
+    else if (_wcsnicmp(Base, L"api-ms-win-shcore-", 18) == 0)
+        HostDll = L"shcore.dll";
+
+    if (!HostDll)
+        return NULL;
+
+    if (GetModuleHandleExW(0, HostDll, &Mod) && Mod)
+    {
+        SetLastError(ERROR_SUCCESS);
+        return Mod;
+    }
+
+    return NULL;
+}
+
+typedef HMODULE (WINAPI *PFN_LoadLibraryExW)(LPCWSTR, HANDLE, DWORD);
+static PFN_LoadLibraryExW g_OrigLoadLibraryExW = NULL;
+
+static HMODULE
+WINAPI
+LoadLibraryExWDetour(
+    LPCWSTR lpLibFileName,
+    HANDLE hFile,
+    DWORD dwFlags)
+{
+    HMODULE Mod;
+
+    if (!g_OrigLoadLibraryExW)
+        return NULL;
+
+    Mod = g_OrigLoadLibraryExW(lpLibFileName, hFile, dwFlags);
+    if (Mod != NULL)
+        return Mod;
+
+    if (lpLibFileName && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)))
+    {
+        DWORD SavedErr = GetLastError();
+        Mod = ResolveApiSetFallbackW(lpLibFileName);
+        if (Mod != NULL)
+            return Mod;
+        SetLastError(SavedErr);
+    }
+
+    return NULL;
+}
+
+VOID
+WINAPI
+KernelexHookLoadLibraryExW(VOID)
+{
+    HMODULE hK32;
+    PBYTE Target;
+    SIZE_T CopyLen = 0;
+    PVOID Trampoline = NULL;
+    SIZE_T RegionSize = 4096;
+    PVOID ProtectBase;
+    SIZE_T ProtectSize;
+    ULONG OldProtect = 0;
+    NTSTATUS Status;
+
+    if (g_OrigLoadLibraryExW != NULL)
+        return;
+
+    hK32 = GetModuleHandleW(L"kernel32.dll");
+    if (!hK32)
+        return;
+
+    Target = (PBYTE)GetProcAddress(hK32, "LoadLibraryExW");
+    if (!Target || Target == (PBYTE)LoadLibraryExWDetour)
+        return;
+
+#if defined(_M_AMD64)
+    /* Match Win2003 x64 kernel32!LoadLibraryExW prologue:
+     * 4C 8B DC              mov r11, rsp
+     * 48 81 EC xx xx xx xx  sub rsp, imm32
+     * 49 89 5B xx           mov [r11+imm8], rbx
+     */
+    if (Target[0] == 0x4C && Target[1] == 0x8B && Target[2] == 0xDC &&
+        Target[3] == 0x48 && Target[4] == 0x81 && Target[5] == 0xEC &&
+        Target[10] == 0x49 && Target[11] == 0x89 && Target[12] == 0x5B)
+    {
+        CopyLen = 14;
+    }
+#elif defined(_M_IX86)
+    if (Target[0] == 0x8B && Target[1] == 0xFF && Target[2] == 0x55 &&
+        Target[3] == 0x8B && Target[4] == 0xEC)
+    {
+        CopyLen = 5;
+    }
+#endif
+
+    if (CopyLen == 0)
+        return;
+
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(),
+                                     &Trampoline,
+                                     0,
+                                     &RegionSize,
+                                     MEM_COMMIT | MEM_RESERVE,
+                                     PAGE_EXECUTE_READWRITE);
+    if (!NT_SUCCESS(Status) || !Trampoline)
+        return;
+
+    RtlCopyMemory(Trampoline, Target, CopyLen);
+#if defined(_M_AMD64)
+    {
+        PBYTE Jmp = (PBYTE)Trampoline + CopyLen;
+        ULONG_PTR ResumeAddr = (ULONG_PTR)(Target + CopyLen);
+        Jmp[0] = 0xFF;
+        Jmp[1] = 0x25;
+        Jmp[2] = 0x00;
+        Jmp[3] = 0x00;
+        Jmp[4] = 0x00;
+        Jmp[5] = 0x00;
+        RtlCopyMemory(Jmp + 6, &ResumeAddr, sizeof(ResumeAddr));
+    }
+#elif defined(_M_IX86)
+    {
+        PBYTE Jmp = (PBYTE)Trampoline + CopyLen;
+        LONG Rel = (LONG)((ULONG_PTR)(Target + CopyLen) - ((ULONG_PTR)Jmp + 5));
+        Jmp[0] = 0xE9;
+        RtlCopyMemory(Jmp + 1, &Rel, sizeof(Rel));
+    }
+#endif
+
+    NtFlushInstructionCache(NtCurrentProcess(), Trampoline, 32);
+    ProtectBase = Trampoline;
+    ProtectSize = RegionSize;
+    NtProtectVirtualMemory(NtCurrentProcess(), &ProtectBase, &ProtectSize, PAGE_EXECUTE_READ, &OldProtect);
+
+    g_OrigLoadLibraryExW = (PFN_LoadLibraryExW)Trampoline;
+
+    ProtectBase = Target;
+    ProtectSize = 16;
+    Status = NtProtectVirtualMemory(NtCurrentProcess(), &ProtectBase, &ProtectSize, PAGE_EXECUTE_READWRITE, &OldProtect);
+    if (!NT_SUCCESS(Status))
+        return;
+
+#if defined(_M_AMD64)
+    {
+        ULONG_PTR Dest = (ULONG_PTR)LoadLibraryExWDetour;
+        Target[0] = 0x48;
+        Target[1] = 0xB8;
+        RtlCopyMemory(Target + 2, &Dest, sizeof(Dest));
+        Target[10] = 0xFF;
+        Target[11] = 0xE0;
+        Target[12] = 0x90;
+        Target[13] = 0x90;
+    }
+#elif defined(_M_IX86)
+    {
+        LONG Rel = (LONG)((ULONG_PTR)LoadLibraryExWDetour - ((ULONG_PTR)Target + 5));
+        Target[0] = 0xE9;
+        RtlCopyMemory(Target + 1, &Rel, sizeof(Rel));
+    }
+#endif
+
+    NtFlushInstructionCache(NtCurrentProcess(), Target, 16);
+    NtProtectVirtualMemory(NtCurrentProcess(), &ProtectBase, &ProtectSize, OldProtect, &OldProtect);
+}
+
+/******************************************************************
  *      load_library
  */
 static HMODULE load_library( const UNICODE_STRING *libname, DWORD flags )
@@ -184,11 +384,14 @@ static HMODULE load_library( const UNICODE_STRING *libname, DWORD flags )
     status = LdrLoadDll( load_path, NULL, libname, &module );
     if (status != STATUS_SUCCESS)
     {
-        module = 0;
-        if (status == STATUS_DLL_NOT_FOUND && (GetVersion() & 0x80000000))
-            SetLastError( ERROR_DLL_NOT_FOUND );
-        else
-            SetLastError( RtlNtStatusToDosError( status ) );
+        module = ResolveApiSetFallbackW( libname->Buffer );
+        if (!module)
+        {
+            if (status == STATUS_DLL_NOT_FOUND && (GetVersion() & 0x80000000))
+                SetLastError( ERROR_DLL_NOT_FOUND );
+            else
+                SetLastError( RtlNtStatusToDosError( status ) );
+        }
     }
 done:
     RtlReleasePath( load_path );

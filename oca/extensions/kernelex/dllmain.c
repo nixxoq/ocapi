@@ -32,6 +32,7 @@ void InitializeCriticalForLocaleInfo();
 void init_locale(void);
 // fixme: remove this function when the hardcoded "--no-sandbox" value will be removed
 VOID NTAPI KernelexHookCreateFileMappingW(VOID);
+VOID WINAPI KernelexHookLoadLibraryExW(VOID);
 
 NTSTATUS WINAPI BasepChromeSandboxWorkaround() {
     NTSTATUS Status;
@@ -155,6 +156,7 @@ BaseDllInitialize(
 			
             // fixme: remove this function when the hardcoded "--no-sandbox" value will be removed
             KernelexHookCreateFileMappingW();
+            KernelexHookLoadLibraryExW();
 
             Status = BasepChromeSandboxWorkaround();
             if (!NT_SUCCESS(Status))

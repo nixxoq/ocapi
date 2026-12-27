@@ -31,6 +31,7 @@ VOID NTAPI NtextInitTokenIntegrityTable(VOID);
 VOID NTAPI NtextHookNtQueryInformationProcess(VOID);
 // todo: remove this function when the hardcoded "--no-sandbox" value will be removed
 VOID NTAPI NtextDisableKernel32NoSandbox(VOID);
+VOID NTAPI NtextInitShadowVm(VOID);
 BOOL IsUniprocessorMachine = FALSE;
 
 /*****************************************************
@@ -52,6 +53,7 @@ LdrInitialize(
 		NtextInitTokenIntegrityTable();
 		NtextHookNtQueryInformationProcess();
 		NtextDisableKernel32NoSandbox(); // todo: remove this function when the hardcoded "--no-sandbox" value will be removed
+		NtextInitShadowVm();
 		//RtlInitializeCriticalSection(&dlldir_section);
 		load_global_options();		
 		init_locale();
