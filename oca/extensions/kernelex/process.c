@@ -34,8 +34,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(process);
 
 UNICODE_STRING NoDefaultCurrentDirectoryInExePath = RTL_CONSTANT_STRING(L"NoDefaultCurrentDirectoryInExePath");
 
-static const WCHAR nosandboxW[] = {' ','-','-','n','o','-','s','a','n','d','b','o','x',0};
-
 typedef BOOL (WINAPI *PFN_CreateProcessInternalW)(
     HANDLE hUserToken,
     LPCWSTR lpApplicationName,
@@ -1392,6 +1390,13 @@ BOOL WINAPI UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeLi
 			return FALSE;
 		}
 		break;
+	case 0x0002000D: /* PROC_THREAD_ATTRIBUTE_JOB_LIST */
+		if (cbSize == 0 || (cbSize % sizeof(HANDLE)) != 0)
+		{
+			BaseSetLastNTError(STATUS_INFO_LENGTH_MISMATCH);
+			return FALSE;
+		}
+		break;
 	default:
 		// BaseSetLastNTError(STATUS_NOT_SUPPORTED);
 		// return FALSE;
@@ -2461,37 +2466,6 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     /* Chama a função original */
     if (CreateProcessInternalWNative)
     {
-		/* work around problems hooking our ntdll exports. */
-		if(lpApplicationName){
-			if (CheckIsChromiumBasedExe(lpApplicationName) && wcsstr(lpCommandLine, L"-enable-sandbox") == NULL)
-			{
-				LPWSTR new_command_line;
-
-				new_command_line = RtlAllocateHeap(RtlProcessHeap(), 0,
-					sizeof(WCHAR) * (wcslen(lpCommandLine) + wcslen(nosandboxW) + 1));
-
-				if (!new_command_line) return FALSE;
-
-				wcscpy(new_command_line, lpCommandLine);
-				wcscat(new_command_line, nosandboxW);
-
-				if (lpCommandLine != lpCommandLine){
-					RtlFreeHeap( GetProcessHeap(), 0, lpCommandLine );
-				}
-				lpCommandLine = new_command_line;
-				
-				// //"Hack" to make Chrome work on XP/2003, because new versions create a stack with initial size below than 256kb - Still needed by Visual Code 1.53 		
-				// if(ImageInformation.CommittedStackSize <= 256 * 1024)
-				// {
-	// #if defined(_X86_)				
-					// ImageInformation.CommittedStackSize = 512 * 1024;
-	// #else
-					// ImageInformation.CommittedStackSize = 768 * 1024;
-	// #endif	
-				// }					
-			}		
-		}				
-		
         return CreateProcessInternalWNative(
             hUserToken,
             lpApplicationName,
@@ -2578,37 +2552,6 @@ BOOL WINAPI CreateProcessW(
 		
     /* aqui chamamos o hook (poderia chamar CreateProcessWNative diretamente) */
 	if(CreateProcessWNative){
-		/* work around problems hooking our ntdll exports. */
-		if(lpApplicationName){
-			if (CheckIsChromiumBasedExe(lpApplicationName) && wcsstr(lpCommandLine, L"-enable-sandbox") == NULL)
-			{
-				LPWSTR new_command_line;
-
-				new_command_line = RtlAllocateHeap(RtlProcessHeap(), 0,
-					sizeof(WCHAR) * (wcslen(lpCommandLine) + wcslen(nosandboxW) + 1));
-
-				if (!new_command_line) return FALSE;
-
-				wcscpy(new_command_line, lpCommandLine);
-				wcscat(new_command_line, nosandboxW);
-
-				if (lpCommandLine != lpCommandLine){
-					RtlFreeHeap( GetProcessHeap(), 0, lpCommandLine );
-				}
-				lpCommandLine = new_command_line;
-				
-				// //"Hack" to make Chrome work on XP/2003, because new versions create a stack with initial size below than 256kb - Still needed by Visual Code 1.53 		
-				// if(ImageInformation.CommittedStackSize <= 256 * 1024)
-				// {
-	// #if defined(_X86_)				
-					// ImageInformation.CommittedStackSize = 512 * 1024;
-	// #else
-					// ImageInformation.CommittedStackSize = 768 * 1024;
-	// #endif	
-				// }					
-			}		
-		}			
-		
 		return CreateProcessWNative(
 			lpApplicationName,
 			lpCommandLine,
