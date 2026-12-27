@@ -46,6 +46,7 @@ list(APPEND SOURCE
 	dwrite_1.idl
 	dwrite_2.idl
 	dwrite_3.idl
+	eventtoken.idl
 	evr.idl 	
 	evr9.idl
 	gameux.idl

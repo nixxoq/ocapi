@@ -1584,6 +1584,7 @@ static VOID RtlpWakeByAddress(
 {
 	PKEX_RTL_WAIT_ON_ADDRESS_HASH_BUCKET HashBucket;
 	PKEX_RTL_WAIT_ON_ADDRESS_WAIT_BLOCK WaitBlock;
+	PKEX_RTL_WAIT_ON_ADDRESS_WAIT_BLOCK LastWaitBlock;
 
 	HashBucket = KexRtlpGetWoaHashBucket(Address);
 
@@ -1600,12 +1601,20 @@ static VOID RtlpWakeByAddress(
 	// from the one that first started waiting.
 	//
 
+	// Remember the tail now: removing the first entry moves the list head to
+	// the next one, so the head cannot be used to detect the end of the list.
+	//
+
 	WaitBlock = HashBucket->WaitBlocks;
+	LastWaitBlock = WaitBlock->Previous;
 
 	while (TRUE) {
 		PKEX_RTL_WAIT_ON_ADDRESS_WAIT_BLOCK NextWaitBlock;
+		BOOLEAN IsLast;
 
+		// Read these first: WaitBlock is invalid once its thread is woken.
 		NextWaitBlock = WaitBlock->Next;
+		IsLast = (WaitBlock == LastWaitBlock);
 
 		if (WaitBlock->Address == Address) {
 			NTSTATUS Status;
@@ -1649,7 +1658,7 @@ static VOID RtlpWakeByAddress(
 			}
 		}
 
-		if (HashBucket->WaitBlocks == NULL || NextWaitBlock == HashBucket->WaitBlocks) {
+		if (IsLast) {
 			break;
 		}
 

@@ -1,0 +1,268 @@
+/*
+ * Windows.UI.ViewManagement interfaces used by windows.ui.dll
+ *
+ * Reduced from Wine's windows.foundation.idl, windows.ui.idl and
+ * windows.ui.viewmanagement.idl. The build takes header names up to the first
+ * dot, so the original dotted IDL files cannot be used here. Event handlers are
+ * only passed around, never called, so they are declared as IUnknown.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+ */
+
+import "inspectable.idl";
+import "eventtoken.idl";
+
+typedef IUnknown ITypedEventHandler_AccessibilitySettings_IInspectable;
+typedef IUnknown ITypedEventHandler_InputPane_InputPaneVisibilityEventArgs;
+typedef IUnknown ITypedEventHandler_UISettings_IInspectable;
+typedef IUnknown ITypedEventHandler_UISettings_UISettingsAutoHideScrollBarsChangedEventArgs;
+typedef IInspectable IUIContext;
+
+typedef struct Color
+{
+    BYTE A;
+    BYTE R;
+    BYTE G;
+    BYTE B;
+} Color;
+
+typedef struct Size
+{
+    FLOAT Width;
+    FLOAT Height;
+} Size;
+
+typedef struct Rect
+{
+    FLOAT X;
+    FLOAT Y;
+    FLOAT Width;
+    FLOAT Height;
+} Rect;
+
+typedef [v1_enum] enum HandPreference
+{
+    HandPreference_LeftHanded = 0,
+    HandPreference_RightHanded = 1
+} HandPreference;
+
+typedef [v1_enum] enum UIColorType
+{
+    UIColorType_Background = 0,
+    UIColorType_Foreground = 1,
+    UIColorType_AccentDark3 = 2,
+    UIColorType_AccentDark2 = 3,
+    UIColorType_AccentDark1 = 4,
+    UIColorType_Accent = 5,
+    UIColorType_AccentLight1 = 6,
+    UIColorType_AccentLight2 = 7,
+    UIColorType_AccentLight3 = 8,
+    UIColorType_Complement = 9
+} UIColorType;
+
+typedef [v1_enum] enum UIElementType
+{
+    UIElementType_ActiveCaption = 0,
+    UIElementType_Background = 1,
+    UIElementType_ButtonFace = 2,
+    UIElementType_ButtonText = 3,
+    UIElementType_CaptionText = 4,
+    UIElementType_GrayText = 5,
+    UIElementType_Highlight = 6,
+    UIElementType_HighlightText = 7,
+    UIElementType_Hotlight = 8,
+    UIElementType_InactiveCaption = 9,
+    UIElementType_InactiveCaptionText = 10,
+    UIElementType_Window = 11,
+    UIElementType_WindowText = 12,
+    UIElementType_AccentColor = 1000,
+    UIElementType_TextHigh = 1001,
+    UIElementType_TextMedium = 1002,
+    UIElementType_TextLow = 1003,
+    UIElementType_TextContrastWithHigh = 1004,
+    UIElementType_NonTextHigh = 1005,
+    UIElementType_NonTextMediumHigh = 1006,
+    UIElementType_NonTextMedium = 1007,
+    UIElementType_NonTextMediumLow = 1008,
+    UIElementType_NonTextLow = 1009,
+    UIElementType_PageBackground = 1010,
+    UIElementType_PopupBackground = 1011,
+    UIElementType_OverlayOutsidePopup = 1012
+} UIElementType;
+
+typedef [v1_enum] enum UserInteractionMode
+{
+    UserInteractionMode_Mouse = 0,
+    UserInteractionMode_Touch = 1
+} UserInteractionMode;
+
+[
+    object,
+    uuid(85361600-1c63-4627-bcb1-3a89e0bc9c55),
+    pointer_default(unique)
+]
+interface IUISettings : IInspectable
+{
+    HRESULT get_HandPreference([out, retval] HandPreference *value);
+    HRESULT get_CursorSize([out, retval] Size *value);
+    HRESULT get_ScrollBarSize([out, retval] Size *value);
+    HRESULT get_ScrollBarArrowSize([out, retval] Size *value);
+    HRESULT get_ScrollBarThumbBoxSize([out, retval] Size *value);
+    HRESULT get_MessageDuration([out, retval] UINT32 *value);
+    HRESULT get_AnimationsEnabled([out, retval] boolean *value);
+    HRESULT get_CaretBrowsingEnabled([out, retval] boolean *value);
+    HRESULT get_CaretBlinkRate([out, retval] UINT32 *value);
+    HRESULT get_CaretWidth([out, retval] UINT32 *value);
+    HRESULT get_DoubleClickTime([out, retval] UINT32 *value);
+    HRESULT get_MouseHoverTime([out, retval] UINT32 *value);
+    HRESULT UIElementColor([in] UIElementType element, [out, retval] Color *value);
+}
+
+[
+    object,
+    uuid(bad82401-2721-44f9-bb91-2bb228be442f),
+    pointer_default(unique)
+]
+interface IUISettings2 : IInspectable
+{
+    HRESULT get_TextScaleFactor([out, retval] DOUBLE *value);
+    HRESULT add_TextScaleFactorChanged([in] ITypedEventHandler_UISettings_IInspectable *handler,
+                                              [out, retval] EventRegistrationToken *cookie);
+    HRESULT remove_TextScaleFactorChanged([in] EventRegistrationToken cookie);
+}
+
+[
+    object,
+    uuid(03021be4-5254-4781-8194-5168f7d06d7b),
+    pointer_default(unique)
+]
+interface IUISettings3 : IInspectable
+{
+    HRESULT GetColorValue([in] UIColorType color, [out, retval] Color *value);
+    HRESULT add_ColorValuesChanged([in] ITypedEventHandler_UISettings_IInspectable *handler,
+                                          [out, retval] EventRegistrationToken *cookie);
+    HRESULT remove_ColorValuesChanged([in] EventRegistrationToken cookie);
+}
+
+[
+    object,
+    uuid(52bb3002-919b-4d6b-9b78-8dd66ff4b93b),
+    pointer_default(unique)
+]
+interface IUISettings4 : IInspectable
+{
+    HRESULT get_AdvancedEffectsEnabled([out, retval] boolean *value);
+    HRESULT add_AdvancedEffectsEnabledChanged(
+        [in] ITypedEventHandler_UISettings_IInspectable *handler,
+        [out, retval] EventRegistrationToken *cookie);
+    HRESULT remove_AdvancedEffectsEnabledChanged([in] EventRegistrationToken cookie);
+}
+
+[
+    object,
+    uuid(5349d588-0cb5-5f05-bd34-706b3231f0bd),
+    pointer_default(unique)
+]
+interface IUISettings5 : IInspectable
+{
+    HRESULT get_AutoHideScrollBars([out, retval] boolean *value);
+    HRESULT add_AutoHideScrollBarsChanged(
+        [in] ITypedEventHandler_UISettings_UISettingsAutoHideScrollBarsChangedEventArgs *handler,
+        [out, retval] EventRegistrationToken *token);
+    HRESULT remove_AutoHideScrollBarsChanged([in] EventRegistrationToken token);
+}
+
+[
+    object,
+    uuid(fe0e8147-c4c0-4562-b962-1327b52ad5b9),
+    pointer_default(unique)
+]
+interface IAccessibilitySettings : IInspectable
+{
+    HRESULT get_HighContrast([out, retval] boolean *value);
+    HRESULT get_HighContrastScheme([out, retval] HSTRING *value);
+    HRESULT add_HighContrastChanged([in] ITypedEventHandler_AccessibilitySettings_IInspectable *handler, [out, retval] EventRegistrationToken *cookie);
+    HRESULT remove_HighContrastChanged([in] EventRegistrationToken cookie);
+}
+
+[
+    object,
+    uuid(c63657f6-8850-470d-88f8-455e16ea2c26),
+    pointer_default(unique)
+]
+interface IUIViewSettings : IInspectable
+{
+    HRESULT get_UserInteractionMode([out, retval] UserInteractionMode *value);
+}
+
+[
+    object,
+    uuid(595c97a5-f8f6-41cf-b0fb-aacdb81fd5f6),
+    pointer_default(unique)
+]
+interface IUIViewSettingsStatics : IInspectable
+{
+    HRESULT GetForCurrentView([out, retval] IUIViewSettings **current);
+}
+
+[
+    object,
+    uuid(640ada70-06f3-4c87-a678-9829c9127c28),
+    pointer_default(unique)
+]
+interface IInputPane : IInspectable
+{
+    HRESULT add_Showing([in] ITypedEventHandler_InputPane_InputPaneVisibilityEventArgs *handler, [out, retval] EventRegistrationToken *token);
+    HRESULT remove_Showing([in] EventRegistrationToken token);
+    HRESULT add_Hiding([in] ITypedEventHandler_InputPane_InputPaneVisibilityEventArgs *handler, [out, retval] EventRegistrationToken *token);
+    HRESULT remove_Hiding([in] EventRegistrationToken token);
+    HRESULT get_OccludedRect([out, retval] Rect *value);
+}
+
+[
+    object,
+    uuid(8a6b3f26-7090-4793-944c-c3f2cde26276),
+    pointer_default(unique)
+]
+interface IInputPane2 : IInspectable
+{
+    HRESULT TryShow([out, retval] boolean *result);
+    HRESULT TryHide([out, retval] boolean *result);
+}
+
+[
+    object,
+    uuid(95f4af3a-ef47-424a-9741-fd2815eba2bd),
+    pointer_default(unique)
+]
+interface IInputPaneStatics : IInspectable
+{
+    HRESULT GetForCurrentView([out, retval] IInputPane **input_pane);
+}
+
+[
+    object,
+    uuid(1b63529b-d9ec-4531-8445-71bab9fb828e),
+    pointer_default(unique)
+]
+interface IInputPaneStatics2 : IInspectable
+{
+    HRESULT GetForUIContext([in] IUIContext *context, [out, retval] IInputPane **result);
+}
+
+cpp_quote("static const WCHAR RuntimeClass_Windows_UI_ViewManagement_AccessibilitySettings[] = L\"Windows.UI.ViewManagement.AccessibilitySettings\";")
+cpp_quote("static const WCHAR RuntimeClass_Windows_UI_ViewManagement_InputPane[] = L\"Windows.UI.ViewManagement.InputPane\";")
+cpp_quote("static const WCHAR RuntimeClass_Windows_UI_ViewManagement_UISettings[] = L\"Windows.UI.ViewManagement.UISettings\";")
+cpp_quote("static const WCHAR RuntimeClass_Windows_UI_ViewManagement_UIViewSettings[] = L\"Windows.UI.ViewManagement.UIViewSettings\";")
