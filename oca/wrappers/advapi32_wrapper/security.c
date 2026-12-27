@@ -37,6 +37,16 @@ typedef struct WELLKNOWNSID
     MAX_SID Sid;
 } WELLKNOWNSID;
 
+#ifndef SECURITY_MANDATORY_MEDIUM_PLUS_RID
+#define SECURITY_MANDATORY_MEDIUM_PLUS_RID (0x00002100L)
+#endif
+#ifndef SECURITY_APP_PACKAGE_BASE_RID
+#define SECURITY_APP_PACKAGE_BASE_RID (0x00000002L)
+#endif
+#ifndef SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE
+#define SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE (0x00000001L)
+#endif
+
 static const WELLKNOWNSID WellKnownSids[] =
 {
     { WinNullSid, { SID_REVISION, 1, { SECURITY_NULL_SID_AUTHORITY }, { SECURITY_NULL_RID } } },
@@ -89,11 +99,13 @@ static const WELLKNOWNSID WellKnownSids[] =
     { WinBuiltinAuthorizationAccessSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_AUTHORIZATIONACCESS } } },
     { WinBuiltinTerminalServerLicenseServersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_TS_LICENSE_SERVERS } } },
     { WinBuiltinDCOMUsersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_DCOM_USERS } } },
-    // { WinLowLabelSid, { SID_REVISION, 1, { SECURITY_LOCAL_SID_AUTHORITY}, { SECURITY_LOCAL_RID} } },
-    // { WinMediumLabelSid, { SID_REVISION, 1, { SECURITY_LOCAL_SID_AUTHORITY}, { SECURITY_LOCAL_RID } } },
-    // { WinHighLabelSid, { SID_REVISION, 1, { SECURITY_LOCAL_SID_AUTHORITY}, { SECURITY_LOCAL_RID } } },
-    // { WinSystemLabelSid, { SID_REVISION, 1, { SECURITY_LOCAL_SID_AUTHORITY}, { SECURITY_LOCAL_RID } } },
-    // { WinBuiltinAnyPackageSid, { SID_REVISION, 2, { SECURITY_LOCAL_SID_AUTHORITY }, { SECURITY_LOCAL_RID, SECURITY_LOCAL_RID } } },
+    { WinUntrustedLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_UNTRUSTED_RID } } },
+    { WinLowLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_LOW_RID } } },
+    { WinMediumLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_MEDIUM_RID } } },
+    { WinMediumPlusLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_MEDIUM_PLUS_RID } } },
+    { WinHighLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_HIGH_RID } } },
+    { WinSystemLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_SYSTEM_RID } } },
+    { WinBuiltinAnyPackageSid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_APP_PACKAGE_BASE_RID, SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE } } },
 };
 
 /* these SIDs must be constructed as relative to some domain - only the RID is well-known */
@@ -157,9 +169,9 @@ ace_rights[] =
     { L"KW", KEY_WRITE },
     { L"KX", KEY_EXECUTE },
 
-    // { L"NR", GENERIC_ALL },
-    // { L"NW", GENERIC_ALL },
-    // { L"NX", GENERIC_ALL },
+    { L"NR", SYSTEM_MANDATORY_LABEL_NO_READ_UP },
+    { L"NW", SYSTEM_MANDATORY_LABEL_NO_WRITE_UP },
+    { L"NX", SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP },
 };
 
 /* these SIDs must be constructed as relative to some domain - only the RID is well-known */
@@ -253,11 +265,13 @@ well_known_sids[] =
     { {0,0}, WinBuiltinAuthorizationAccessSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_AUTHORIZATIONACCESS } } },
     { {0,0}, WinBuiltinTerminalServerLicenseServersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_TS_LICENSE_SERVERS } } },
     { {0,0}, WinBuiltinDCOMUsersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_DCOM_USERS } } },
-    // { {'L','W'}, WinWorldSid, { SID_REVISION, 1, { SECURITY_WORLD_SID_AUTHORITY }, { SECURITY_WORLD_RID } } },
-    // { {'M','E'}, WinWorldSid, { SID_REVISION, 1, { SECURITY_WORLD_SID_AUTHORITY }, { SECURITY_WORLD_RID } } },
-    // { {'H','I'}, WinWorldSid, { SID_REVISION, 1, { SECURITY_WORLD_SID_AUTHORITY }, { SECURITY_WORLD_RID } } },
-    // { {'S','I'}, WinWorldSid, { SID_REVISION, 1, { SECURITY_WORLD_SID_AUTHORITY }, { SECURITY_WORLD_RID } } },
-    // { {'A','C'}, WinWorldSid, { SID_REVISION, 1, { SECURITY_WORLD_SID_AUTHORITY }, { SECURITY_WORLD_RID } } },
+    { {'U','N'}, WinUntrustedLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_UNTRUSTED_RID } } },
+    { {'L','W'}, WinLowLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_LOW_RID } } },
+    { {'M','E'}, WinMediumLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_MEDIUM_RID } } },
+    { {'M','P'}, WinMediumPlusLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_MEDIUM_PLUS_RID } } },
+    { {'H','I'}, WinHighLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_HIGH_RID } } },
+    { {'S','I'}, WinSystemLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY }, { SECURITY_MANDATORY_SYSTEM_RID } } },
+    { {'A','C'}, WinBuiltinAnyPackageSid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_APP_PACKAGE_BASE_RID, SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE } } },
 };
 
 const char * debugstr_sid(PSID sid)
@@ -591,7 +605,7 @@ static BYTE parse_ace_type( const WCHAR **string_ptr )
         { L"AU", SYSTEM_AUDIT_ACE_TYPE },
         { L"A",  ACCESS_ALLOWED_ACE_TYPE },
         { L"D",  ACCESS_DENIED_ACE_TYPE },
-        { L"ML", ACCESS_ALLOWED_ACE_TYPE },
+        { L"ML", SYSTEM_MANDATORY_LABEL_ACE_TYPE },
         /*
         { ACCESS_ALLOWED_OBJECT_ACE_TYPE },
         { ACCESS_DENIED_OBJECT_ACE_TYPE },
@@ -875,7 +889,11 @@ static BOOL parse_sd( const WCHAR *string, SECURITY_DESCRIPTOR_RELATIVE *sd, DWO
 
                 if (sd)
                 {
-                    sd->Control |= SE_SACL_PRESENT | flags;
+                    DWORD sacl_flags = 0;
+                    if (flags & SE_DACL_PROTECTED) sacl_flags |= SE_SACL_PROTECTED;
+                    if (flags & SE_DACL_AUTO_INHERIT_REQ) sacl_flags |= SE_SACL_AUTO_INHERIT_REQ;
+                    if (flags & SE_DACL_AUTO_INHERITED) sacl_flags |= SE_SACL_AUTO_INHERITED;
+                    sd->Control |= SE_SACL_PRESENT | sacl_flags;
                     sd->Sacl = next - (BYTE *)sd;
                     next += bytes; /* Advance to next token */
                 }
@@ -995,8 +1013,6 @@ DWORD WINAPI TreeSetNamedSecurityInfoW(WCHAR *name, SE_OBJECT_TYPE type, SECURIT
 BOOL WINAPI CreateWellKnownSidImpl( WELL_KNOWN_SID_TYPE type, PSID domain, PSID sid, DWORD *size )
 {
     unsigned int i;
-	
-	if (type == WinBuiltinAnyPackageSid) type = WinLocalSid;	
 
     TRACE("(%d, %s, %p, %p)\n", type, debugstr_sid(domain), sid, size);
 

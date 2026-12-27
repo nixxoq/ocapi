@@ -1,6 +1,6 @@
 /*++
 
-Copyright (c) 2021  Shorthorn Project
+Copyright (c) 2026  Shorthorn Project
 
 Module Name:
 
@@ -297,6 +297,312 @@ static LPWSTR SERV_dup( LPCSTR str )
     return wstr;
 }
 
+static BOOL
+BuildDefaultMandatoryLabelSacl(
+    PACL SaclBuf,
+    DWORD SaclBufSize)
+{
+    static const SID MediumSid = {
+        SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY },
+        { SECURITY_MANDATORY_MEDIUM_RID }
+    };
+
+    if (!NT_SUCCESS(RtlCreateAcl(SaclBuf, SaclBufSize, ACL_REVISION)))
+        return FALSE;
+
+    if (!NT_SUCCESS(RtlAddMandatoryAce(SaclBuf,
+                                       ACL_REVISION,
+                                       0,
+                                       SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+                                       SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                       (PSID)&MediumSid)))
+    {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+static BOOL
+BuildSelfRelativeSdWithLabel(
+    PSECURITY_DESCRIPTOR BaseSd OPTIONAL,
+    PSECURITY_DESCRIPTOR OutSd OPTIONAL,
+    PDWORD OutSize)
+{
+    BYTE SaclBuf[sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) + SECURITY_MAX_SID_SIZE];
+    SECURITY_DESCRIPTOR AbsSd;
+    PSID Owner = NULL, Group = NULL;
+    PACL Dacl = NULL;
+    BOOL OwnerDef = FALSE, GroupDef = FALSE, DaclPresent = FALSE, DaclDef = FALSE;
+    DWORD Needed = 0;
+
+    if (!BuildDefaultMandatoryLabelSacl((PACL)SaclBuf, sizeof(SaclBuf)))
+    {
+        SetLastError(ERROR_INTERNAL_ERROR);
+        return FALSE;
+    }
+
+    if (!InitializeSecurityDescriptor(&AbsSd, SECURITY_DESCRIPTOR_REVISION))
+        return FALSE;
+
+    if (BaseSd)
+    {
+        if (GetSecurityDescriptorOwner(BaseSd, &Owner, &OwnerDef) && Owner)
+            SetSecurityDescriptorOwner(&AbsSd, Owner, OwnerDef);
+        if (GetSecurityDescriptorGroup(BaseSd, &Group, &GroupDef) && Group)
+            SetSecurityDescriptorGroup(&AbsSd, Group, GroupDef);
+        if (GetSecurityDescriptorDacl(BaseSd, &DaclPresent, &Dacl, &DaclDef) && DaclPresent)
+            SetSecurityDescriptorDacl(&AbsSd, TRUE, Dacl, DaclDef);
+    }
+
+    if (!SetSecurityDescriptorSacl(&AbsSd, TRUE, (PACL)SaclBuf, FALSE))
+        return FALSE;
+
+    Needed = OutSize ? *OutSize : 0;
+    if (!MakeSelfRelativeSD(&AbsSd, OutSd, &Needed))
+    {
+        if (OutSize)
+            *OutSize = Needed;
+        return FALSE;
+    }
+
+    if (OutSize)
+        *OutSize = Needed;
+    return TRUE;
+}
+
+static DWORD
+AllocMergedLabelSd(
+    PSECURITY_DESCRIPTOR BaseSd OPTIONAL,
+    PSID *ppsidOwner,
+    PSID *ppsidGroup,
+    PACL *ppDacl,
+    PACL *ppSacl,
+    PSECURITY_DESCRIPTOR *ppSecurityDescriptor)
+{
+    DWORD Needed = 0;
+    PSECURITY_DESCRIPTOR NewSd;
+    BOOL Dummy = FALSE, Present = FALSE;
+    PSID Owner = NULL, Group = NULL;
+    PACL Dacl = NULL, Sacl = NULL;
+
+    BuildSelfRelativeSdWithLabel(BaseSd, NULL, &Needed);
+    if (Needed == 0)
+        return ERROR_INTERNAL_ERROR;
+
+    NewSd = LocalAlloc(LPTR, Needed);
+    if (!NewSd)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    if (!BuildSelfRelativeSdWithLabel(BaseSd, NewSd, &Needed))
+    {
+        DWORD Err = GetLastError();
+        LocalFree(NewSd);
+        return Err ? Err : ERROR_INTERNAL_ERROR;
+    }
+
+    if (ppsidOwner)
+    {
+        GetSecurityDescriptorOwner(NewSd, &Owner, &Dummy);
+        *ppsidOwner = Owner;
+    }
+    if (ppsidGroup)
+    {
+        GetSecurityDescriptorGroup(NewSd, &Group, &Dummy);
+        *ppsidGroup = Group;
+    }
+    if (ppDacl)
+    {
+        GetSecurityDescriptorDacl(NewSd, &Present, &Dacl, &Dummy);
+        *ppDacl = Present ? Dacl : NULL;
+    }
+    if (ppSacl)
+    {
+        GetSecurityDescriptorSacl(NewSd, &Present, &Sacl, &Dummy);
+        *ppSacl = Present ? Sacl : NULL;
+    }
+    if (ppSecurityDescriptor)
+        *ppSecurityDescriptor = NewSd;
+    else
+        LocalFree(NewSd);
+
+    return ERROR_SUCCESS;
+}
+
+#ifndef EXTENDED_STARTUPINFO_PRESENT
+#define EXTENDED_STARTUPINFO_PRESENT 0x00080000
+#endif
+#define OCA_PROC_THREAD_ATTRIBUTE_JOB_LIST 0x0002000D
+
+typedef struct _OCA_STARTUPINFOEXW
+{
+    STARTUPINFOW StartupInfo;
+    PVOID lpAttributeList;
+} OCA_STARTUPINFOEXW;
+
+typedef struct _OCA_PROC_THREAD_ATTRIBUTE
+{
+    DWORD_PTR Attribute;
+    SIZE_T cbSize;
+    PVOID lpValue;
+} OCA_PROC_THREAD_ATTRIBUTE;
+
+typedef struct _OCA_PROC_THREAD_ATTRIBUTE_LIST
+{
+    DWORD AttributeFlags;
+    DWORD MaxCount;
+    DWORD Count;
+    DWORD Pad4B;
+    OCA_PROC_THREAD_ATTRIBUTE *ExtendedEntry;
+    OCA_PROC_THREAD_ATTRIBUTE AttributeList[1];
+} OCA_PROC_THREAD_ATTRIBUTE_LIST;
+
+BOOL
+WINAPI
+CreateProcessAsUserWInternal(
+    HANDLE hToken,
+    LPCWSTR lpApplicationName,
+    LPWSTR lpCommandLine,
+    LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    BOOL bInheritHandles,
+    DWORD dwCreationFlags,
+    LPVOID lpEnvironment,
+    LPCWSTR lpCurrentDirectory,
+    LPSTARTUPINFOW lpStartupInfo,
+    LPPROCESS_INFORMATION lpProcessInformation)
+{
+    OCA_PROC_THREAD_ATTRIBUTE_LIST *AttrList = NULL;
+    OCA_PROC_THREAD_ATTRIBUTE SavedJobAttr;
+    ULONG SavedIndex = (ULONG)-1;
+    DWORD SavedFlags = 0;
+    PHANDLE JobHandles = NULL;
+    SIZE_T JobCount = 0;
+    DWORD EffectiveFlags = dwCreationFlags;
+    BOOL AddedSuspended = FALSE;
+    BOOL Res;
+    DWORD LastErr = 0;
+
+    if ((dwCreationFlags & EXTENDED_STARTUPINFO_PRESENT) &&
+        lpStartupInfo != NULL &&
+        lpStartupInfo->cb >= sizeof(OCA_STARTUPINFOEXW))
+    {
+        OCA_STARTUPINFOEXW *SiEx = (OCA_STARTUPINFOEXW *)lpStartupInfo;
+        AttrList = (OCA_PROC_THREAD_ATTRIBUTE_LIST *)SiEx->lpAttributeList;
+        if (AttrList != NULL && AttrList->Count <= AttrList->MaxCount)
+        {
+            ULONG i;
+            for (i = 0; i < AttrList->Count; i++)
+            {
+                if (AttrList->AttributeList[i].Attribute == OCA_PROC_THREAD_ATTRIBUTE_JOB_LIST &&
+                    AttrList->AttributeList[i].lpValue != NULL &&
+                    AttrList->AttributeList[i].cbSize >= sizeof(HANDLE))
+                {
+                    SavedIndex = i;
+                    SavedJobAttr = AttrList->AttributeList[i];
+                    SavedFlags = AttrList->AttributeFlags;
+                    JobHandles = (PHANDLE)SavedJobAttr.lpValue;
+                    JobCount = SavedJobAttr.cbSize / sizeof(HANDLE);
+                    if (i + 1 < AttrList->Count)
+                    {
+                        memmove(&AttrList->AttributeList[i],
+                                &AttrList->AttributeList[i + 1],
+                                (AttrList->Count - i - 1) * sizeof(OCA_PROC_THREAD_ATTRIBUTE));
+                    }
+                    AttrList->Count--;
+                    AttrList->AttributeFlags &= ~(1u << 13);
+                    if (!(dwCreationFlags & CREATE_SUSPENDED))
+                    {
+                        EffectiveFlags |= CREATE_SUSPENDED;
+                        AddedSuspended = TRUE;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    Res = CreateProcessAsUserW(hToken,
+                               lpApplicationName,
+                               lpCommandLine,
+                               lpProcessAttributes,
+                               lpThreadAttributes,
+                               bInheritHandles,
+                               EffectiveFlags,
+                               lpEnvironment,
+                               lpCurrentDirectory,
+                               lpStartupInfo,
+                               lpProcessInformation);
+    LastErr = GetLastError();
+
+    if (SavedIndex != (ULONG)-1 && AttrList != NULL)
+    {
+        if (SavedIndex < AttrList->Count)
+        {
+            memmove(&AttrList->AttributeList[SavedIndex + 1],
+                    &AttrList->AttributeList[SavedIndex],
+                    (AttrList->Count - SavedIndex) * sizeof(OCA_PROC_THREAD_ATTRIBUTE));
+        }
+        AttrList->AttributeList[SavedIndex] = SavedJobAttr;
+        AttrList->Count++;
+        AttrList->AttributeFlags = SavedFlags;
+    }
+
+    if (Res && JobCount > 0 && lpProcessInformation && lpProcessInformation->hProcess)
+    {
+        SIZE_T j;
+        for (j = 0; j < JobCount; j++)
+        {
+            if (JobHandles[j] != NULL)
+                AssignProcessToJobObject(JobHandles[j], lpProcessInformation->hProcess);
+        }
+        if (AddedSuspended && lpProcessInformation->hThread)
+            ResumeThread(lpProcessInformation->hThread);
+    }
+
+    SetLastError(LastErr);
+    return Res;
+}
+
+BOOL
+WINAPI
+DuplicateTokenExInternal(
+    HANDLE hExistingToken,
+    DWORD dwDesiredAccess,
+    LPSECURITY_ATTRIBUTES lpTokenAttributes,
+    SECURITY_IMPERSONATION_LEVEL ImpersonationLevel,
+    TOKEN_TYPE TokenType,
+    PHANDLE phNewToken)
+{
+    BOOL Res;
+
+    Res = DuplicateTokenEx(hExistingToken,
+                           dwDesiredAccess,
+                           lpTokenAttributes,
+                           ImpersonationLevel,
+                           TokenType,
+                           phNewToken);
+    if (Res && phNewToken && *phNewToken)
+    {
+        BYTE LabelBuf[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+        ULONG RetLen = 0;
+
+        if (NT_SUCCESS(NtQueryInformationToken(hExistingToken,
+                                               TokenIntegrityLevel,
+                                               LabelBuf,
+                                               sizeof(LabelBuf),
+                                               &RetLen)))
+        {
+            NtSetInformationToken(*phNewToken,
+                                  TokenIntegrityLevel,
+                                  LabelBuf,
+                                  RetLen);
+        }
+    }
+
+    return Res;
+}
+
 BOOL
 APIENTRY
 GetTokenInformationInternal (
@@ -308,100 +614,6 @@ GetTokenInformationInternal (
     )
 {
     NTSTATUS Status;
-    PTOKEN_GROUPS InformationBuffer = (PTOKEN_GROUPS)TokenInformation;
-    PTOKEN_GROUPS GroupBuffer;
-    DWORD dwReturnLength = *ReturnLength;
-    int i, index=0;
-	char* ptr;
-    // 
-    if(TokenInformationClass == TokenLogonSid){
-		if (TokenInformationLength == 0) { // Chrome 98+ sandbox needs this.
-			*ReturnLength = sizeof(TOKEN_GROUPS) + sizeof(PVOID) + sizeof(DWORD) + SECURITY_MAX_SID_SIZE;
-			return FALSE;
-		}		
-        Status = NtQueryInformationToken(TokenHandle,
-                                         TokenGroups,
-                                         0,
-                                         0,
-                                         (PULONG)&dwReturnLength);
-        if (Status == STATUS_BUFFER_TOO_SMALL) {
-            // allocate requested buffer for temporary group buffer
-            GroupBuffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, dwReturnLength);
-            Status = NtQueryInformationToken(TokenHandle,
-                                         TokenGroups,
-                                         GroupBuffer,
-                                         dwReturnLength,
-                                         (PULONG)&dwReturnLength);
-        }
-		
-		if (Status != 0) {
-				RtlFreeHeap(RtlGetProcessHeap(), 0, GroupBuffer);
-				RtlSetLastWin32ErrorAndNtStatusFromNtStatus(Status);
-				return FALSE;
-		}		
-		
-        // Return it.
-        //InformationBuffer->Groups = (SIZE_T)(InformationBuffer) + sizeof(DWORD) + sizeof(PVOID);
-        for (i = 0; i < GroupBuffer->GroupCount; i++){
-            if ((GroupBuffer->Groups[i].Attributes & SE_GROUP_LOGON_ID) == 0)
-            {
-                // Copy SID and return, assumes that buffer allocated
-                InformationBuffer->Groups[0].Attributes = GroupBuffer->Groups[i].Attributes;
-                InformationBuffer->Groups[0].Sid = &(InformationBuffer->Groups[1]);
-                CopySid(GetLengthSid(GroupBuffer->Groups[i].Sid), &InformationBuffer->Groups[1], GroupBuffer->Groups[i].Sid);
-                index++;
-                break;
-            }
-        }
-        InformationBuffer->GroupCount = index;
-		ptr = (void*)InformationBuffer; // ugly hack, chrome sandbox of 98-109 requires different format
-#ifdef _M_IX86
-	    ptr[11] |= 0xC0; // OR the 11th byte with 0xC0;
-#elif defined(_M_AMD64)
-	    ptr[19] |= 0xC0; // OR the 12th byte, or 16th on x64 with 0xC0
-#endif		
-		*ReturnLength = sizeof(TOKEN_GROUPS) + sizeof(PVOID) + sizeof(DWORD) + SECURITY_MAX_SID_SIZE;
-        // Free temp buffer.
-        RtlFreeHeap(RtlGetProcessHeap(), 0, GroupBuffer);
-        return TRUE;
-    }
-	
-	if(TokenInformationClass == TokenAppContainerSid ){
-        *ReturnLength = sizeof(PSID);
-        if(TokenInformationLength < sizeof(PSID))
-           return FALSE;
-        TokenInformation = NULL;
-        return TRUE;
-	}
-	
-	if(TokenInformationClass == TokenElevationType ){
-		TokenInformation = (PVOID)2;
-		TokenInformationLength = sizeof(ULONG);
-		return TRUE;
-	}	
-	
-    if(TokenInformationClass == TokenIntegrityLevel || 
-       TokenInformationClass == TokenElevation || 
-       TokenInformationClass == TokenLinkedToken || 
-       TokenInformationClass == TokenElevation){
-        
-        DbgPrint("GetTokenInformationInternal:: Unhandled Vista Token Case: %i\n", TokenInformationClass);
-        
-        Status = NtQueryInformationToken(TokenHandle,
-                                         TokenInformationClass,
-                                         TokenInformation,
-                                         TokenInformationLength,
-                                         (PULONG)ReturnLength);
-        if (!NT_SUCCESS(Status))
-        {
-            //DbgPrint("GetTokenInformationInternal:: NtQueryInformationToken returned Status: 0x%08lx\n", Status);
-            SetLastError(RtlNtStatusToDosError(Status));
-            return FALSE;
-        }
-        
-        
-        return TRUE;
-    }
 
     Status = NtQueryInformationToken(TokenHandle,
                                      TokenInformationClass,
@@ -425,43 +637,24 @@ SetTokenInformationInternal (
     PVOID TokenInformation,
     DWORD TokenInformationLength
     )
-{ 
+{
     NTSTATUS Status;
-	
-    if(TokenInformationClass == TokenIntegrityLevel || 
-       TokenInformationClass == TokenElevationType || 
-       TokenInformationClass == TokenLinkedToken || 
-       TokenInformationClass == TokenElevation ||
-       TokenInformationClass == TokenLogonSid){
-                 DbgPrint("SetTokenInformationInternal:: Unhandled Vista Token Case: %i\n", TokenInformationClass);
-        Status = NtSetInformationToken(TokenHandle,
-                                       TokenInformationClass,
-                                       TokenInformation,
-                                       TokenInformationLength);
-        if (!NT_SUCCESS(Status))
-        {        
-            SetLastError(RtlNtStatusToDosError(Status));
-            return FALSE;
-        }
 
-        return TRUE;
-    }else{
-		Status = NtSetInformationToken(TokenHandle,
-									   TokenInformationClass,
-									   TokenInformation,
-									   TokenInformationLength);
-		if (!NT_SUCCESS(Status))
-		{
-			SetLastError(RtlNtStatusToDosError(Status));
-			return FALSE;
-		}
+    Status = NtSetInformationToken(TokenHandle,
+                                   TokenInformationClass,
+                                   TokenInformation,
+                                   TokenInformationLength);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
 
-		return TRUE;	
-	}						  
+    return TRUE;
 }
 
-BOOL 
-WINAPI 
+BOOL
+WINAPI
 GetKernelObjectSecurityInternal(
   _In_      HANDLE               Handle,
   _In_      SECURITY_INFORMATION RequestedInformation,
@@ -470,53 +663,117 @@ GetKernelObjectSecurityInternal(
   _Out_     LPDWORD              lpnLengthNeeded
 )
 {
-	NTSTATUS Status;
-	//This is a hack, for now is enabled because need a truly implementation of LABEL_SECURITY_INFORMATION (for Chrome and Chromium Framework)
-	if(RequestedInformation & LABEL_SECURITY_INFORMATION)
-	{	
-		Status = NtQuerySecurityObject(Handle, RequestedInformation, pSecurityDescriptor,
-                                               nLength, lpnLengthNeeded );
-		
-		if(!NT_SUCCESS(Status)){
-			//DbgPrint("GetKernelObjectSecurityInternal::NtQuerySecurityObject returned Status: 0x%08lx\n", Status);	
-			RequestedInformation = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
-			goto tryAgain;
-		}
+    SECURITY_INFORMATION BaseInfo;
+    NTSTATUS Status;
+    DWORD Needed;
 
-		return TRUE;
-	}
-	
-tryAgain:	
-    return set_ntstatus( NtQuerySecurityObject(Handle, RequestedInformation, pSecurityDescriptor,
-                                               nLength, lpnLengthNeeded ));
+    if (!(RequestedInformation & LABEL_SECURITY_INFORMATION))
+    {
+        return set_ntstatus(NtQuerySecurityObject(Handle,
+                                                  RequestedInformation,
+                                                  pSecurityDescriptor,
+                                                  nLength,
+                                                  lpnLengthNeeded));
+    }
+
+    if (!lpnLengthNeeded)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    BaseInfo = RequestedInformation & ~LABEL_SECURITY_INFORMATION;
+    if (BaseInfo == 0)
+    {
+        Needed = nLength;
+        if (!BuildSelfRelativeSdWithLabel(NULL, pSecurityDescriptor, &Needed))
+        {
+            *lpnLengthNeeded = Needed;
+            if (GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+                return FALSE;
+            return FALSE;
+        }
+        *lpnLengthNeeded = Needed;
+        return TRUE;
+    }
+
+    if (BaseInfo & SACL_SECURITY_INFORMATION)
+    {
+        return set_ntstatus(NtQuerySecurityObject(Handle,
+                                                  BaseInfo,
+                                                  pSecurityDescriptor,
+                                                  nLength,
+                                                  lpnLengthNeeded));
+    }
+
+    {
+        ULONG BaseLen = 0;
+        PSECURITY_DESCRIPTOR BaseSd = NULL;
+
+        Status = NtQuerySecurityObject(Handle, BaseInfo, NULL, 0, &BaseLen);
+        if (Status != STATUS_BUFFER_TOO_SMALL && !NT_SUCCESS(Status))
+            return set_ntstatus(Status);
+
+        if (BaseLen > 0)
+        {
+            BaseSd = RtlAllocateHeap(RtlGetProcessHeap(), 0, BaseLen);
+            if (!BaseSd)
+            {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+
+            Status = NtQuerySecurityObject(Handle, BaseInfo, BaseSd, BaseLen, &BaseLen);
+            if (!NT_SUCCESS(Status))
+            {
+                RtlFreeHeap(RtlGetProcessHeap(), 0, BaseSd);
+                return set_ntstatus(Status);
+            }
+        }
+
+        Needed = nLength;
+        if (!BuildSelfRelativeSdWithLabel(BaseSd, pSecurityDescriptor, &Needed))
+        {
+            DWORD Err = GetLastError();
+            if (BaseSd)
+                RtlFreeHeap(RtlGetProcessHeap(), 0, BaseSd);
+            *lpnLengthNeeded = Needed;
+            SetLastError(Err);
+            return FALSE;
+        }
+
+        if (BaseSd)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, BaseSd);
+        *lpnLengthNeeded = Needed;
+        return TRUE;
+    }
 }
 
-
-BOOL 
-WINAPI 
+BOOL
+WINAPI
 SetKernelObjectSecurityInternal(
   _In_ HANDLE               Handle,
   _In_ SECURITY_INFORMATION SecurityInformation,
   _In_ PSECURITY_DESCRIPTOR SecurityDescriptor
 )
 {
-	NTSTATUS Status;
-	//This is a hack, for now is enabled because need a truly implementation of LABEL_SECURITY_INFORMATION (for Chrome and Chromium Framework)
-	if(SecurityInformation & LABEL_SECURITY_INFORMATION)
-	{
+    NTSTATUS Status;
+    SECURITY_INFORMATION BaseInfo;
 
-		// Status = NtSetSecurityObject(Handle, SecurityInformation, SecurityDescriptor);
-		
-		// if(!NT_SUCCESS(Status)){
-			// //DbgPrint("SetKernelObjectSecurityInternal::NtSetSecurityObject returned Status: 0x%08lx\n", Status);
-			// SecurityInformation = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
-			// goto tryAgain;			
-		// }
+    if (SecurityInformation & LABEL_SECURITY_INFORMATION)
+    {
+        if (!SecurityDescriptor || !IsValidSecurityDescriptor(SecurityDescriptor))
+        {
+            SetLastError(ERROR_INVALID_SECURITY_DESCR);
+            return FALSE;
+        }
 
-		return TRUE;
-	}
+        BaseInfo = SecurityInformation & ~LABEL_SECURITY_INFORMATION;
+        if (BaseInfo == 0)
+            return TRUE;
 
-//tryAgain:	
+        SecurityInformation = BaseInfo;
+    }
 
     Status = NtSetSecurityObject(Handle,
                                  SecurityInformation,
@@ -546,39 +803,22 @@ SetNamedSecurityInfoWInternal(
     PACL pDacl,
     PACL pSacl)
 {
-	DWORD ret;
+    if (SecurityInfo & LABEL_SECURITY_INFORMATION)
+    {
+        SecurityInfo &= ~LABEL_SECURITY_INFORMATION;
+        if (SecurityInfo == 0)
+            return ERROR_SUCCESS;
+        if (!(SecurityInfo & SACL_SECURITY_INFORMATION))
+            pSacl = NULL;
+    }
 
-	//This is a hack, for now is enabled because need a truly implementation of LABEL_SECURITY_INFORMATION (for Chrome and Chromium Framework)
-	if(SecurityInfo & LABEL_SECURITY_INFORMATION)
-	{
-		
-		//SecurityInfo = SACL_SECURITY_INFORMATION;
-		
-		ret = SetNamedSecurityInfoW(pObjectName,
-									 ObjectType,
-									 SecurityInfo,
-									 psidOwner,
-									 psidGroup,
-									 pDacl,
-									 pSacl);
-		
-		if(ret != ERROR_SUCCESS){
-			//DbgPrint("SetNamedSecurityInfoWInternal::SetNamedSecurityInfoW returned ret: 0x%08lx\n", ret);	
-			SecurityInfo = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
-			goto tryAgain;			
-		}
-
-		return ERROR_SUCCESS;
-	}
-	
-tryAgain:	
-	return SetNamedSecurityInfoW(pObjectName,
-								 ObjectType,
-								 SecurityInfo,
-								 psidOwner,
-								 psidGroup,
-								 pDacl,
-								 pSacl);	
+    return SetNamedSecurityInfoW(pObjectName,
+                                 ObjectType,
+                                 SecurityInfo,
+                                 psidOwner,
+                                 psidGroup,
+                                 pDacl,
+                                 pSacl);
 }
 
 /**********************************************************************
@@ -597,34 +837,22 @@ SetSecurityInfoInternal(
     PACL pDacl,
     PACL pSacl)
 {
-	DWORD resp;
-	//This is a hack, for now is enabled because need a truly implementation of LABEL_SECURITY_INFORMATION (for Chrome and Chromium Framework)
-	if(SecurityInfo & LABEL_SECURITY_INFORMATION)
-	{
-		resp = SetSecurityInfo(handle,
-							   ObjectType,
-							   SecurityInfo,
-							   psidOwner,
-							   psidGroup,
-							   pDacl,
-							   pSacl);
-							   
-		if(resp != ERROR_SUCCESS)
-		{		
-			//DbgPrint("SetSecurityInfoInternal::SetSecurityInfo return: %d\n", resp);	
-			SecurityInfo = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
-			goto tryAgain;			
-		}			
-	}	
-	
-tryAgain:						   
-	return SetSecurityInfo(handle,
-						   ObjectType,
-						   SecurityInfo,
-						   psidOwner,
-						   psidGroup,
-						   pDacl,
-						   pSacl);					   
+    if (SecurityInfo & LABEL_SECURITY_INFORMATION)
+    {
+        SecurityInfo &= ~LABEL_SECURITY_INFORMATION;
+        if (SecurityInfo == 0)
+            return ERROR_SUCCESS;
+        if (!(SecurityInfo & SACL_SECURITY_INFORMATION))
+            pSacl = NULL;
+    }
+
+    return SetSecurityInfo(handle,
+                           ObjectType,
+                           SecurityInfo,
+                           psidOwner,
+                           psidGroup,
+                           pDacl,
+                           pSacl);
 }
 
 DWORD
@@ -640,37 +868,65 @@ GetSecurityInfoInternal(
     PSECURITY_DESCRIPTOR *ppSecurityDescriptor
 )
 {
-	DWORD resp;
-	//This is a hack, for now is enabled because need a truly implementation of LABEL_SECURITY_INFORMATION (for Chrome and Chromium Framework)
-	if(SecurityInfo & LABEL_SECURITY_INFORMATION)
-	{
-		resp = GetSecurityInfo(handle,
-						   ObjectType,
-						   SecurityInfo,
-						   ppsidOwner,
-						   ppsidGroup,
-						   ppDacl,
-						   ppSacl,
-						   ppSecurityDescriptor);		
-		
-		if(resp != ERROR_SUCCESS)
-		{		
-			//DbgPrint("GetSecurityInfoInternal::GetSecurityInfo return: %d\n", resp);
-			SecurityInfo = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
-			goto tryAgain;				
-		}
-		return resp;		
-	}	
-		
-tryAgain:		
-	return GetSecurityInfo(handle,
-						   ObjectType,
-						   SecurityInfo,
-						   ppsidOwner,
-						   ppsidGroup,
-						   ppDacl,
-						   ppSacl,
-						   ppSecurityDescriptor);						   
+    SECURITY_INFORMATION BaseInfo;
+    PSECURITY_DESCRIPTOR BaseSd = NULL;
+    DWORD Resp;
+
+    if (!(SecurityInfo & LABEL_SECURITY_INFORMATION))
+    {
+        return GetSecurityInfo(handle,
+                               ObjectType,
+                               SecurityInfo,
+                               ppsidOwner,
+                               ppsidGroup,
+                               ppDacl,
+                               ppSacl,
+                               ppSecurityDescriptor);
+    }
+
+    BaseInfo = SecurityInfo & ~LABEL_SECURITY_INFORMATION;
+    if (BaseInfo == 0)
+    {
+        return AllocMergedLabelSd(NULL,
+                                  ppsidOwner,
+                                  ppsidGroup,
+                                  ppDacl,
+                                  ppSacl,
+                                  ppSecurityDescriptor);
+    }
+
+    if (BaseInfo & SACL_SECURITY_INFORMATION)
+    {
+        return GetSecurityInfo(handle,
+                               ObjectType,
+                               BaseInfo,
+                               ppsidOwner,
+                               ppsidGroup,
+                               ppDacl,
+                               ppSacl,
+                               ppSecurityDescriptor);
+    }
+
+    Resp = GetSecurityInfo(handle,
+                           ObjectType,
+                           BaseInfo,
+                           NULL,
+                           NULL,
+                           NULL,
+                           NULL,
+                           &BaseSd);
+    if (Resp != ERROR_SUCCESS)
+        return Resp;
+
+    Resp = AllocMergedLabelSd(BaseSd,
+                              ppsidOwner,
+                              ppsidGroup,
+                              ppDacl,
+                              ppSacl,
+                              ppSecurityDescriptor);
+    if (BaseSd)
+        LocalFree(BaseSd);
+    return Resp;
 }
 
 /**********************************************************************
@@ -691,22 +947,65 @@ GetNamedSecurityInfoWInternal(
     PSECURITY_DESCRIPTOR *ppSecurityDescriptor
 )
 {
-	//DWORD resp;	
-	//This is a hack, for now is enabled because need a truly implementation of LABEL_SECURITY_INFORMATION (for Chrome and Chromium Framework)
-	if(SecurityInfo & LABEL_SECURITY_INFORMATION)
-	{
-		SecurityInfo = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
-	}	
-	
-//tryAgain:	
-	return GetNamedSecurityInfoW(pObjectName,
-								 ObjectType,
-								 SecurityInfo,
-								 ppsidOwner,
-								 ppsidGroup,
-								 ppDacl,
-								 ppSacl,
-								 ppSecurityDescriptor);								 
+    SECURITY_INFORMATION BaseInfo;
+    PSECURITY_DESCRIPTOR BaseSd = NULL;
+    DWORD Resp;
+
+    if (!(SecurityInfo & LABEL_SECURITY_INFORMATION))
+    {
+        return GetNamedSecurityInfoW(pObjectName,
+                                     ObjectType,
+                                     SecurityInfo,
+                                     ppsidOwner,
+                                     ppsidGroup,
+                                     ppDacl,
+                                     ppSacl,
+                                     ppSecurityDescriptor);
+    }
+
+    BaseInfo = SecurityInfo & ~LABEL_SECURITY_INFORMATION;
+    if (BaseInfo == 0)
+    {
+        return AllocMergedLabelSd(NULL,
+                                  ppsidOwner,
+                                  ppsidGroup,
+                                  ppDacl,
+                                  ppSacl,
+                                  ppSecurityDescriptor);
+    }
+
+    if (BaseInfo & SACL_SECURITY_INFORMATION)
+    {
+        return GetNamedSecurityInfoW(pObjectName,
+                                     ObjectType,
+                                     BaseInfo,
+                                     ppsidOwner,
+                                     ppsidGroup,
+                                     ppDacl,
+                                     ppSacl,
+                                     ppSecurityDescriptor);
+    }
+
+    Resp = GetNamedSecurityInfoW(pObjectName,
+                                 ObjectType,
+                                 BaseInfo,
+                                 NULL,
+                                 NULL,
+                                 NULL,
+                                 NULL,
+                                 &BaseSd);
+    if (Resp != ERROR_SUCCESS)
+        return Resp;
+
+    Resp = AllocMergedLabelSd(BaseSd,
+                              ppsidOwner,
+                              ppsidGroup,
+                              ppDacl,
+                              ppSacl,
+                              ppSecurityDescriptor);
+    if (BaseSd)
+        LocalFree(BaseSd);
+    return Resp;
 }
 
 /******************************************************************************
@@ -908,7 +1207,7 @@ LSTATUS WINAPI RegQueryValueExWInternal(
 
     Peb = NtCurrentPeb();
 
-    /* Só intercepta HKLM\Software\Microsoft\Windows NT\CurrentVersion */
+    /* Sï¿½ intercepta HKLM\Software\Microsoft\Windows NT\CurrentVersion */
     if (!IsHklmWindowsNT(hKey))
         return RegQueryValueExW(
             hKey, lpValueName, lpReserved, lpType, lpData, lpcbData
