@@ -64,6 +64,10 @@ NtQuerySectionInternal(
     }    
     return Status;
 }
+
+#define IS_UNKNOWN_INFO_CLASS(Status) \
+    ((Status) == STATUS_INVALID_INFO_CLASS || (Status) == STATUS_NOT_IMPLEMENTED)
+
 #define OCA_ProcessHandleSnapshotInformation ((PROCESSINFOCLASS)51)
 #define OCA_ProcessHandleTable               ((PROCESSINFOCLASS)58)
 
@@ -444,6 +448,15 @@ VOID
 NTAPI
 NtextHookNtQueryInformationProcess(VOID)
 {
+#if defined(_M_AMD64)
+    /* Windows 8 x64 saves the register arguments first:
+       mov [rsp+8],rcx / [rsp+10h],rdx / [rsp+18h],r8 / [rsp+20h],r9; mov r10,rcx; mov eax,imm32 */
+    static const BYTE Win8Prologue[] = {
+        0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10,
+        0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20,
+        0x4C, 0x8B, 0xD1, 0xB8
+    };
+#endif
     PVOID NtDllBase = NULL;
     ANSI_STRING ProcName;
     PBYTE Stub = NULL;
@@ -453,6 +466,7 @@ NtextHookNtQueryInformationProcess(VOID)
     PVOID ProtectBase;
     SIZE_T ProtectSize;
     ULONG OldProtect = 0;
+    ULONG ReturnLength = 0;
     NTSTATUS Status;
 
     if (g_pNtQueryInformationProcessNative != NULL)
@@ -465,11 +479,24 @@ NtextHookNtQueryInformationProcess(VOID)
     if (!NT_SUCCESS(LdrGetProcedureAddress(NtDllBase, &ProcName, 0, (PVOID *)&Stub)) || !Stub)
         return;
 
+    Status = ((PFN_NtQueryInformationProcess)Stub)(NtCurrentProcess(),
+                                                   OCA_ProcessHandleTable,
+                                                   NULL,
+                                                   0,
+                                                   &ReturnLength);
+    if (!IS_UNKNOWN_INFO_CLASS(Status))
+        return;
+
 #if defined(_M_AMD64)
     if (Stub[0] == 0x4C && Stub[1] == 0x8B && Stub[2] == 0xD1 &&
         Stub[3] == 0xB8 && Stub[8] == 0x0F && Stub[9] == 0x05 && Stub[10] == 0xC3)
     {
         CopyLen = 11;
+    }
+    else if (RtlCompareMemory(Stub, Win8Prologue, sizeof(Win8Prologue)) == sizeof(Win8Prologue) &&
+             Stub[28] == 0x0F && Stub[29] == 0x05 && Stub[30] == 0xC3)
+    {
+        CopyLen = 31;
     }
 #elif defined(_M_IX86)
     if (Stub[0] == 0xB8 && Stub[5] == 0x33 && Stub[6] == 0xC9 &&
@@ -669,7 +696,7 @@ QueryProcessHandleList(
             SysBufLen,
             &SysRetLen);
 
-        if (Status == STATUS_INVALID_INFO_CLASS && UseExtended)
+        if (IS_UNKNOWN_INFO_CLASS(Status) && UseExtended)
         {
             RtlFreeHeap(RtlGetProcessHeap(), 0, SysBuf);
             SysBuf = NULL;
@@ -837,7 +864,21 @@ NtQueryInformationProcessInternal(
     OUT PULONG ReturnLength OPTIONAL)
 {
     PFN_NtQueryInformationProcess NativeQuery;
+    NTSTATUS Status;
 
+    NativeQuery = GetNativeNtQueryInformationProcess();
+    if (!NativeQuery)
+        return STATUS_NOT_IMPLEMENTED;
+
+    Status = NativeQuery(ProcessHandle,
+                         ProcessInformationClass,
+                         ProcessInformation,
+                         ProcessInformationLength,
+                         ReturnLength);
+    if (!IS_UNKNOWN_INFO_CLASS(Status))
+        return Status;
+
+    /* Classes added in Windows 8 / 8.1; emulated only where the kernel lacks them */
     if (ProcessInformationClass == OCA_ProcessHandleTable ||
         ProcessInformationClass == OCA_ProcessHandleSnapshotInformation)
     {
@@ -848,15 +889,7 @@ NtQueryInformationProcessInternal(
                                       ReturnLength);
     }
 
-    NativeQuery = GetNativeNtQueryInformationProcess();
-    if (!NativeQuery)
-        return STATUS_NOT_IMPLEMENTED;
-
-    return NativeQuery(ProcessHandle,
-                       ProcessInformationClass,
-                       ProcessInformation,
-                       ProcessInformationLength,
-                       ReturnLength);
+    return Status;
 }
 
 /******************************************************************************
@@ -880,7 +913,7 @@ NtQueryInformationTokenInternal(
                                      tokeninfo,
                                      tokeninfolength,
                                      retlen);
-    if (status != STATUS_INVALID_INFO_CLASS)
+    if (!IS_UNKNOWN_INFO_CLASS(status))
         return status;
 
     switch (tokeninfoclass)
@@ -1039,13 +1072,22 @@ NtSetInformationTokenInternal(
     ULONG TokenInformationLength
 )
 {
+    NTSTATUS Status;
+
+    // Emulate it only when the kernel does not know the class
+    Status = NtSetInformationToken(TokenHandle,
+                                   TokenInformationClass,
+                                   TokenInformation,
+                                   TokenInformationLength);
+    if (!IS_UNKNOWN_INFO_CLASS(Status))
+        return Status;
+
     if (TokenInformationClass == TokenIntegrityLevel)
     {
         PTOKEN_MANDATORY_LABEL Label = (PTOKEN_MANDATORY_LABEL)TokenInformation;
         LUID TokenId;
         ULONG CurrentRid;
         ULONG NewRid;
-        NTSTATUS Status;
 
         if (!Label || TokenInformationLength < sizeof(TOKEN_MANDATORY_LABEL))
             return STATUS_INFO_LENGTH_MISMATCH;
@@ -1081,10 +1123,7 @@ NtSetInformationTokenInternal(
         return STATUS_SUCCESS;
     }
 
-    return NtSetInformationToken(TokenHandle,
-                                 TokenInformationClass,
-                                 TokenInformation,
-                                 TokenInformationLength);
+    return Status;
 }
 
 /******************************************************************************
