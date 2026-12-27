@@ -88,6 +88,24 @@ SetFileCompletionNotificationModes(IN HANDLE FileHandle,
                                   FileIoCompletionNotificationInformation);
     if (!NT_SUCCESS(Status))
     {
+        /*
+         * XP/2003 kernels/drivers (notably afd.sys) do not support
+         * FileIoCompletionNotificationInformation and return
+         * STATUS_NOT_IMPLEMENTED / STATUS_INVALID_DEVICE_REQUEST /
+         * STATUS_INVALID_INFO_CLASS. FILE_SKIP_SET_EVENT_ON_HANDLE alone is a
+         * pure optimization hint, so succeeding as a no-op is safe and unblocks
+         * Rust polling/wepoll (e.g. ADB's ZeroConfigDriver). Never fake success
+         * when FILE_SKIP_COMPLETION_PORT_ON_SUCCESS is requested.
+         */
+        if ((Flags & FILE_SKIP_COMPLETION_PORT_ON_SUCCESS) == 0 &&
+            (Status == STATUS_NOT_IMPLEMENTED ||
+             Status == STATUS_INVALID_DEVICE_REQUEST ||
+             Status == STATUS_INVALID_INFO_CLASS ||
+             Status == STATUS_NOT_SUPPORTED))
+        {
+            return TRUE;
+        }
+
 		DbgPrint("SetFileCompletionNotificationModes::NtSetInformationFile failed with status: %08x\n", Status);
         BaseSetLastNTError(Status);
         return FALSE;

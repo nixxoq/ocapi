@@ -396,12 +396,18 @@ ULONG WINAPI EtwEnumerateTraceGuids(
     return ERROR_SUCCESS;	
 }
 
+static ULONG RtlpUnloadEventTraceElementSize = sizeof(RTL_UNLOAD_EVENT_TRACE);
+static ULONG RtlpUnloadEventTraceElementCount = RTL_UNLOAD_EVENT_TRACE_NUMBER;
+
 VOID WINAPI RtlGetUnloadEventTraceEx(
   _Out_ PULONG *ElementSize,
   _Out_ PULONG *ElementCount,
   _Out_ PVOID  *EventTrace
 ) {
-    **ElementCount = RTL_UNLOAD_EVENT_TRACE_NUMBER;
-    **ElementSize = sizeof(RTL_UNLOAD_EVENT_TRACE);
-    *EventTrace = RtlGetUnloadEventTrace(); // begins from XP SP2 and 2003 RTM. (!!!!!)
+    if (ElementSize)
+        *ElementSize = &RtlpUnloadEventTraceElementSize;
+    if (ElementCount)
+        *ElementCount = &RtlpUnloadEventTraceElementCount;
+    if (EventTrace)
+        *EventTrace = RtlGetUnloadEventTrace(); // begins from XP SP2 and 2003 RTM. (!!!!!)
 }

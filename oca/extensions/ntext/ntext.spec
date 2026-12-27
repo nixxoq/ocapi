@@ -594,6 +594,7 @@
 @ stdcall RtlGetSecurityDescriptorRMControl(ptr ptr)
 @ stdcall RtlGetSetBootStatusData(ptr long long ptr long long)
 @ stdcall RtlGetUnloadEventTrace() ntdll.RtlGetUnloadEventTrace
+@ stdcall RtlGetUnloadEventTraceEx(ptr ptr ptr)
 @ stdcall RtlGetUserInfoHeap(ptr long ptr ptr ptr)
 @ stdcall RtlGetVersion(ptr)
 @ stdcall RtlHashUnicodeString(ptr long long ptr)
@@ -1247,6 +1248,7 @@
 @ cdecl strcpy(ptr str) ntdll.strcpy
 @ cdecl strcspn(str str)
 @ cdecl strlen(str) ntdll.strlen
+@ cdecl strnlen(str long)
 @ cdecl strncat(str str long)
 @ cdecl strncmp(str str long) ntdll.strncmp
 @ cdecl strncpy(ptr str long) ntdll.strncpy
@@ -1271,6 +1273,7 @@
 @ cdecl wcscpy(ptr wstr) ntdll.wcscpy
 @ cdecl wcscspn(wstr wstr) ntdll.wcscspn
 @ cdecl wcslen(wstr) ntdll.wcslen
+@ cdecl wcsnlen(wstr long)
 @ cdecl wcsncat(wstr wstr long)
 @ cdecl wcsncmp(wstr wstr long) ntdll.wcsncmp
 @ cdecl wcsncpy(ptr wstr long) ntdll.wcsncpy

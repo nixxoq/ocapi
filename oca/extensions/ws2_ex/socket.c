@@ -333,17 +333,17 @@ int poll( struct pollfd *fds, unsigned int count, int timeout )
         {
             for (i = 0; i < fds; i++)
             {
-                WSAPOLLFD fd = fdArray[i];
+                WSAPOLLFD *fd = &fdArray[i];
 
-                fd.revents = 0;
-                if (FD_ISSET(fd.fd, &readfds))
-                    fd.revents |= fd.events & (POLLRDNORM | POLLRDBAND | POLLPRI);
+                fd->revents = 0;
+                if (FD_ISSET(fd->fd, &readfds))
+                    fd->revents |= fd->events & (POLLRDNORM | POLLRDBAND | POLLPRI);
 
-                if (FD_ISSET(fd.fd, &writefds))
-                    fd.revents |= fd.events & (POLLWRNORM | POLLWRBAND);
+                if (FD_ISSET(fd->fd, &writefds))
+                    fd->revents |= fd->events & (POLLWRNORM | POLLWRBAND);
 
-                if (FD_ISSET(fd.fd, &exceptfds))
-                    fd.revents |= fd.events & (POLLERR | POLLHUP | POLLNVAL);
+                if (FD_ISSET(fd->fd, &exceptfds))
+                    fd->revents |= fd->events & (POLLERR | POLLHUP | POLLNVAL);
             }
         }
     

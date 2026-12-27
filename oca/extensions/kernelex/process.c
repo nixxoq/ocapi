@@ -1329,12 +1329,13 @@ BOOL WINAPI UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeLi
 		}
 		break;
 	case PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY:	//7, 0, 0x20000, 0
-		if (cbSize!=sizeof(DWORD) && cbSize!=sizeof(DWORD64))	//Win8开始允许DWORD64
+		if (cbSize!=sizeof(DWORD) && cbSize!=sizeof(DWORD64) && cbSize!=sizeof(DWORD64)*2)	//Win8 allows DWORD64, Win10 20H1+ allows DWORD64[2]
 		{
 			BaseSetLastNTError(STATUS_INFO_LENGTH_MISMATCH);
 			return FALSE;
 		}
-		break;
+		/* kernel32!BasepConvertWin32AttributeList on OCA/2003 rejects 0x20007 with STATUS_INVALID_PARAMETER */
+		return TRUE;
 	case PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY:	//3, 0x10000, 0x20000, 0
 		if (cbSize!=sizeof(GROUP_AFFINITY))
 		{
@@ -1367,7 +1368,11 @@ BOOL WINAPI UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeLi
 		break;
 	//下面3个仅Win8以上支持
 	case PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES:	//9, 0, 0x20000, 0
-		if (cbSize!=16)	//sizeof(SECURITY_CAPABILITIES)，32位是16，64位是24
+#ifdef _WIN64
+		if (cbSize!=24)
+#else
+		if (cbSize!=16)
+#endif
 		{
 			BaseSetLastNTError(STATUS_INFO_LENGTH_MISMATCH);
 			return FALSE;

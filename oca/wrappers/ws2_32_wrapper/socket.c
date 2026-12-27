@@ -211,166 +211,168 @@ static int convert_poll_w2u(int events)
     return ret;
 }
 
-static int poll_compat(LPWSAPOLLFD *fds, ULONG nfds, int timeout)
+typedef struct _WSAPOLL_FD_SET
 {
-    DWORD to = (timeout >= 0) ? (DWORD)timeout : INFINITE;
-	DWORD ret = WSA_WAIT_FAILED;
-	WSAEVENT *evts;	
-	unsigned count = 0;
-	unsigned i;
-	struct timeval tv = { 0, 0 };
+    u_int fd_count;
+    SOCKET fd_array[1];
+} WSAPOLL_FD_SET;
 
-    if (nfds == 0)
-    {    /* WSAWaitForMultipleEvents() does not allow zero events */
-        if (SleepEx(to, TRUE))
-        {
-            errno = EINTR;
-            return -1;
-        }
-        return 0;
-    }
+static WSAPOLL_FD_SET *wsapoll_alloc_fdset(ULONG capacity)
+{
+    SIZE_T size = sizeof(u_int) + (SIZE_T)(capacity ? capacity : 1) * sizeof(SOCKET);
+    WSAPOLL_FD_SET *set = (WSAPOLL_FD_SET *)HeapAlloc(GetProcessHeap(), 0, size);
+    if (set)
+        set->fd_count = 0;
+    return set;
+}
 
-    evts = malloc(nfds * sizeof (WSAEVENT));
-    if (evts == NULL)
-        return -1; /* ENOMEM */
-
-    
-    for (i = 0; i < nfds; i++)
+static void wsapoll_fdset_add(WSAPOLL_FD_SET *set, SOCKET fd)
+{
+    u_int i;
+    for (i = 0; i < set->fd_count; i++)
     {
-        SOCKET fd = fds[i]->fd;
-        long mask = FD_CLOSE;
-        fd_set rdset, wrset, exset;
-
-        FD_ZERO(&rdset);
-        FD_ZERO(&wrset);
-        FD_ZERO(&exset);
-        FD_SET(fd, &exset);
-
-        if (fds[i]->events & POLLRDNORM)
-        {
-            mask |= FD_READ | FD_ACCEPT;
-            FD_SET(fd, &rdset);
-        }
-        if (fds[i]->events & POLLWRNORM)
-        {
-            mask |= FD_WRITE | FD_CONNECT;
-            FD_SET(fd, &wrset);
-        }
-        if (fds[i]->events & POLLPRI)
-            mask |= FD_OOB;
-
-        fds[i]->revents = 0;
-
-        evts[i] = WSACreateEvent();
-        if (evts[i] == WSA_INVALID_EVENT)
-        {
-            while (i > 0)
-                WSACloseEvent(evts[--i]);
-            free(evts);
-            errno = ENOMEM;
-            return -1;
-        }
-
-        if (WSAEventSelect(fds[i]->fd, evts[i], mask)
-         && WSAGetLastError() == WSAENOTSOCK)
-            fds[i]->revents |= POLLNVAL;
-        
-        /* By its horrible design, WSAEnumNetworkEvents() only enumerates
-         * events that were not already signaled (i.e. it is edge-triggered).
-         * WSAPoll() would be better in this respect, but worse in others.
-         * So use WSAEnumNetworkEvents() after manually checking for pending
-         * events. */
-        if (select(0, &rdset, &wrset, &exset, &tv) > 0)
-        {
-            if (FD_ISSET(fd, &rdset))
-                fds[i]->revents |= fds[i]->events & POLLRDNORM;
-            if (FD_ISSET(fd, &wrset))
-                fds[i]->revents |= fds[i]->events & POLLWRNORM;
-            if (FD_ISSET(fd, &exset))
-                /* To add pain to injury, POLLERR and POLLPRI cannot be
-                 * distinguished here. */
-                fds[i]->revents |= POLLERR | (fds[i]->events & POLLPRI);
-        }
-
-        if (fds[i]->revents != 0 && ret == WSA_WAIT_FAILED)
-            ret = WSA_WAIT_EVENT_0 + i;
+        if (set->fd_array[i] == fd)
+            return;
     }
+    set->fd_array[set->fd_count++] = fd;
+}
 
-    if (ret == WSA_WAIT_FAILED)
-        ret = WSAWaitForMultipleEvents(nfds, evts, FALSE, to, TRUE);
-    
-    for (i = 0; i < nfds; i++)
+static BOOL wsapoll_fdset_isset(const WSAPOLL_FD_SET *set, SOCKET fd)
+{
+    u_int i;
+    for (i = 0; i < set->fd_count; i++)
     {
-        WSANETWORKEVENTS ne;
-
-        if (WSAEnumNetworkEvents(fds[i]->fd, evts[i], &ne))
-            memset(&ne, 0, sizeof (ne));
-        WSAEventSelect(fds[i]->fd, evts[i], 0);
-        WSACloseEvent(evts[i]);
-
-        if (ne.lNetworkEvents & FD_CONNECT)
-        {
-            fds[i]->revents |= POLLWRNORM;
-            if (ne.iErrorCode[FD_CONNECT_BIT] != 0)
-                fds[i]->revents |= POLLERR;
-        }
-        if (ne.lNetworkEvents & FD_CLOSE)
-        {
-            fds[i]->revents |= (fds[i]->events & POLLRDNORM) | POLLHUP;
-            if (ne.iErrorCode[FD_CLOSE_BIT] != 0)
-                fds[i]->revents |= POLLERR;
-        }
-        if (ne.lNetworkEvents & FD_ACCEPT)
-        {
-            fds[i]->revents |= POLLRDNORM;
-            if (ne.iErrorCode[FD_ACCEPT_BIT] != 0)
-                fds[i]->revents |= POLLERR;
-        }
-        if (ne.lNetworkEvents & FD_OOB)
-        {
-            fds[i]->revents |= POLLPRI;
-            if (ne.iErrorCode[FD_OOB_BIT] != 0)
-                fds[i]->revents |= POLLERR;
-        }
-        if (ne.lNetworkEvents & FD_READ)
-        {
-            fds[i]->revents |= POLLRDNORM;
-            if (ne.iErrorCode[FD_READ_BIT] != 0)
-                fds[i]->revents |= POLLERR;
-        }
-        if (ne.lNetworkEvents & FD_WRITE)
-        {
-            fds[i]->revents |= POLLWRNORM;
-            if (ne.iErrorCode[FD_WRITE_BIT] != 0)
-                fds[i]->revents |= POLLERR;
-        }
-        count += fds[i]->revents != 0;
+        if (set->fd_array[i] == fd)
+            return TRUE;
     }
-
-    free(evts);
-
-    if (count == 0 && ret == WSA_WAIT_IO_COMPLETION)
-    {
-        errno = EINTR;
-        return -1;
-    }
-    return count;
+    return FALSE;
 }
 
 int WINAPI WSAPoll(LPWSAPOLLFD fds, ULONG nfds, INT timeout)
 {
-    if (timeout < 0)
+    WSAPOLL_FD_SET *rset;
+    WSAPOLL_FD_SET *wset;
+    WSAPOLL_FD_SET *eset;
+    ULONG i;
+    ULONG nval = 0;
+    ULONG valid = 0;
+    struct timeval tv;
+    struct timeval *ptv = NULL;
+    int sr;
+    int ready = 0;
+    int err;
+
+    if (!fds || nfds == 0)
     {
-        /* HACK: In some cases, we lose some events because events are
-         * destroyed and recreated only when we need to poll. In order to work
-         * arround this issue, we try to call the poll compat function every
-         * 100ms (in case of infinite timeout). */
-        int ret;
-        while ((ret = poll_compat(&fds, nfds, 100)) == 0);
-        return ret;
+        WSASetLastError(WSAEINVAL);
+        return SOCKET_ERROR;
     }
-    else
-        return poll_compat(&fds, nfds, timeout);
+
+    rset = wsapoll_alloc_fdset(nfds);
+    wset = wsapoll_alloc_fdset(nfds);
+    eset = wsapoll_alloc_fdset(nfds);
+    if (!rset || !wset || !eset)
+    {
+        if (rset) HeapFree(GetProcessHeap(), 0, rset);
+        if (wset) HeapFree(GetProcessHeap(), 0, wset);
+        if (eset) HeapFree(GetProcessHeap(), 0, eset);
+        WSASetLastError(WSA_NOT_ENOUGH_MEMORY);
+        return SOCKET_ERROR;
+    }
+
+    for (i = 0; i < nfds; i++)
+    {
+        int socktype = 0;
+        int optlen = sizeof(socktype);
+
+        fds[i].revents = 0;
+        if (fds[i].fd == INVALID_SOCKET)
+            continue;
+
+        if (getsockopt(fds[i].fd, SOL_SOCKET, SO_TYPE, (char *)&socktype, &optlen) == SOCKET_ERROR &&
+            WSAGetLastError() == WSAENOTSOCK)
+        {
+            fds[i].revents = POLLNVAL;
+            nval++;
+            continue;
+        }
+
+        valid++;
+        if (fds[i].events & POLLRDNORM)
+            wsapoll_fdset_add(rset, fds[i].fd);
+        if (fds[i].events & (POLLWRNORM | POLLWRBAND))
+            wsapoll_fdset_add(wset, fds[i].fd);
+        wsapoll_fdset_add(eset, fds[i].fd);
+    }
+
+    if (valid == 0)
+    {
+        HeapFree(GetProcessHeap(), 0, rset);
+        HeapFree(GetProcessHeap(), 0, wset);
+        HeapFree(GetProcessHeap(), 0, eset);
+        if (nval > 0)
+            return (int)nval;
+        WSASetLastError(WSAEINVAL);
+        return SOCKET_ERROR;
+    }
+
+    if (nval > 0)
+    {
+        tv.tv_sec = 0;
+        tv.tv_usec = 0;
+        ptv = &tv;
+    }
+    else if (timeout >= 0)
+    {
+        tv.tv_sec = timeout / 1000;
+        tv.tv_usec = (timeout % 1000) * 1000;
+        ptv = &tv;
+    }
+
+    sr = select(0,
+                rset->fd_count ? (fd_set *)rset : NULL,
+                wset->fd_count ? (fd_set *)wset : NULL,
+                eset->fd_count ? (fd_set *)eset : NULL,
+                ptv);
+
+    if (sr == SOCKET_ERROR)
+    {
+        err = WSAGetLastError();
+        HeapFree(GetProcessHeap(), 0, rset);
+        HeapFree(GetProcessHeap(), 0, wset);
+        HeapFree(GetProcessHeap(), 0, eset);
+        WSASetLastError(err);
+        return SOCKET_ERROR;
+    }
+
+    for (i = 0; i < nfds; i++)
+    {
+        if (fds[i].fd == INVALID_SOCKET)
+            continue;
+        if (fds[i].revents == POLLNVAL)
+        {
+            ready++;
+            continue;
+        }
+        if (rset->fd_count && wsapoll_fdset_isset(rset, fds[i].fd))
+            fds[i].revents |= (SHORT)(fds[i].events & POLLRDNORM);
+        if (wset->fd_count && wsapoll_fdset_isset(wset, fds[i].fd))
+            fds[i].revents |= (SHORT)(fds[i].events & (POLLWRNORM | POLLWRBAND));
+        if (eset->fd_count && wsapoll_fdset_isset(eset, fds[i].fd))
+        {
+            if (fds[i].events & POLLRDBAND)
+                fds[i].revents |= POLLRDBAND;
+            else
+                fds[i].revents |= POLLERR;
+        }
+        if (fds[i].revents != 0)
+            ready++;
+    }
+
+    HeapFree(GetProcessHeap(), 0, rset);
+    HeapFree(GetProcessHeap(), 0, wset);
+    HeapFree(GetProcessHeap(), 0, eset);
+    return ready;
 }
 
 /***********************************************************************

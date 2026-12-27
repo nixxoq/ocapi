@@ -18,6 +18,7 @@
 18  stdcall  select(long ptr ptr ptr ptr)
 19  stdcall  send(long ptr long long)
 20  stdcall  sendto(long ptr long long ptr long) ws2_base.sendto
+21  stdcall  setsockopt(long long long ptr long) setsockoptInternal
 22  stdcall  shutdown(long long)
 23  stdcall  socket(long long long)
 51  stdcall  gethostbyaddr(ptr long long)
@@ -130,7 +131,6 @@
 @ stdcall -arch=x86_64 WSCUpdateProvider32(ptr wstr ptr long ptr)
 
 #Hooks
-@ stdcall setsockopt(long long long ptr long) setsockoptInternal
 @ stdcall WSASocketA(long long long ptr long long) WSASocketAInternal
 @ stdcall WSASocketW(long long long ptr long long) WSASocketWInternal
 @ stdcall WSAIoctl(long long ptr long ptr long ptr ptr ptr) ;WSAIoctlInternal

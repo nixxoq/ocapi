@@ -352,6 +352,7 @@ WSASocketA(
 	DWORD dwFlags
 );
 
+SOCKET
 WINAPI 
 WSASocketW(
 	int af, 

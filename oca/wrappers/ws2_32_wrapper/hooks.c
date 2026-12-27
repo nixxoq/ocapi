@@ -126,7 +126,7 @@ int WSAAPI WSAIoctlInternal(
             || dwIoControlCode == SIO_BSP_HANDLE
             || dwIoControlCode == SIO_BSP_HANDLE_SELECT
             || dwIoControlCode == SIO_BSP_HANDLE_POLL) { 
-        if (lpvOutBuffer == NULL || lpcbBytesReturned == NULL) {
+        if (lpvOutBuffer == NULL || lpcbBytesReturned == NULL || cbOutBuffer < sizeof(SOCKET)) {
             WSASetLastError(WSAEFAULT);
             return SOCKET_ERROR;
         }
@@ -136,7 +136,8 @@ int WSAAPI WSAIoctlInternal(
         return 0;
 	} else if (dwIoControlCode == SIO_LOOPBACK_FAST_PATH) {
         // Let Java and other applications handle fast TCP loopback not being supported. 
-        return WSAEOPNOTSUPP;
+        WSASetLastError(WSAEOPNOTSUPP);
+        return SOCKET_ERROR;
     } else if (dwIoControlCode == SIO_GET_EXTENSION_FUNCTION_POINTER) {
 		// Despite WSASendMsg being introduced as a function on Vista, some things query the WSAID_WSASENDMSG function
 		// for no reason at all. Maybe some proprietary driver defines this?
