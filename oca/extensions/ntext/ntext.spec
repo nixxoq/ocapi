@@ -236,7 +236,7 @@
 @ stdcall NtQueryInformationFile(long ptr ptr long long)
 @ stdcall NtQueryInformationJobObject(long long ptr long ptr)
 @ stdcall NtQueryInformationPort(ptr long ptr long ptr)
-@ stdcall NtQueryInformationProcess(long long ptr long ptr)
+@ stdcall NtQueryInformationProcess(long long ptr long ptr) NtQueryInformationProcessInternal
 @ stdcall NtQueryInstallUILanguage(ptr)
 @ stdcall NtQueryIntervalProfile(long ptr)
 @ stdcall NtQueryIoCompletion(long long ptr long ptr)
@@ -1014,7 +1014,7 @@
 @ stdcall ZwQueryInformationFile(long ptr ptr long long) NtQueryInformationFile
 @ stdcall ZwQueryInformationJobObject(long long ptr long ptr) NtQueryInformationJobObject
 @ stdcall ZwQueryInformationPort(ptr long ptr long ptr) NtQueryInformationPort
-@ stdcall ZwQueryInformationProcess(long long ptr long ptr) NtQueryInformationProcess
+@ stdcall ZwQueryInformationProcess(long long ptr long ptr) NtQueryInformationProcessInternal
 @ stdcall ZwQueryInformationThread(long long ptr long ptr) NtQueryInformationThread
 @ stdcall ZwQueryInformationToken(long long ptr long ptr) NtQueryInformationToken
 @ stdcall ZwQueryInstallUILanguage(ptr) NtQueryInstallUILanguage

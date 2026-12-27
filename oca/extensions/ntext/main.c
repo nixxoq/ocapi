@@ -27,6 +27,10 @@ void load_global_options(void);
 void init_locale();
 void NTAPI RtlpInitSRWLock();
 VOID InitializeGlobalKeyedEventHandle();
+VOID NTAPI NtextInitTokenIntegrityTable(VOID);
+VOID NTAPI NtextHookNtQueryInformationProcess(VOID);
+// todo: remove this function when the hardcoded "--no-sandbox" value will be removed
+VOID NTAPI NtextDisableKernel32NoSandbox(VOID);
 BOOL IsUniprocessorMachine = FALSE;
 
 /*****************************************************
@@ -45,6 +49,9 @@ LdrInitialize(
 		RtlInitializeCriticalSection(&time_tz_section);
 		RtlInitializeCriticalSection(&localeCritSection);
 		RtlInitializeCriticalSection(&loader_section);
+		NtextInitTokenIntegrityTable();
+		NtextHookNtQueryInformationProcess();
+		NtextDisableKernel32NoSandbox(); // todo: remove this function when the hardcoded "--no-sandbox" value will be removed
 		//RtlInitializeCriticalSection(&dlldir_section);
 		load_global_options();		
 		init_locale();
