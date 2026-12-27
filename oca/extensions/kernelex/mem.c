@@ -173,6 +173,36 @@ PrefetchVirtualMemory(
     // return RtlNtStatusToDosError( status );
 // }
 
+#ifndef MEM_RESERVE_PLACEHOLDER
+#define MEM_RESERVE_PLACEHOLDER 0x00040000
+#endif
+
+typedef struct _OCA_MEM_ADDRESS_REQUIREMENTS
+{
+    PVOID  LowestStartingAddress;
+    PVOID  HighestEndingAddress;
+    SIZE_T Alignment;
+} OCA_MEM_ADDRESS_REQUIREMENTS, *POCA_MEM_ADDRESS_REQUIREMENTS;
+
+static VOID
+EvictWorkingSetRange(
+    _In_ PVOID Address,
+    _In_ SIZE_T Size
+)
+{
+    const SIZE_T Step = 0x200000; /* 2 MB slices stay within single sub-VADs */
+    PBYTE Cursor = (PBYTE)Address;
+    SIZE_T Remaining = Size;
+
+    while (Remaining > 0)
+    {
+        SIZE_T Chunk = (Remaining > Step) ? Step : Remaining;
+        VirtualUnlock(Cursor, Chunk);
+        Cursor += Chunk;
+        Remaining -= Chunk;
+    }
+}
+
 DWORD
 WINAPI
 OfferVirtualMemory(
@@ -181,20 +211,29 @@ OfferVirtualMemory(
 	_In_ OFFER_PRIORITY _ePriority
 )
 {
-	// 低版本系统不支持这个机制，所以暂时假装内存充足，不触发回收
 	MEMORY_BASIC_INFORMATION _Info;
-	
-	UNREFERENCED_PARAMETER(_ePriority);
+
+	if (!_pVirtualAddress || !_uSize)
+		return ERROR_INVALID_PARAMETER;
+
+	if (((ULONG_PTR)_pVirtualAddress & 0xFFF) || (_uSize & 0xFFF))
+		return ERROR_INVALID_PARAMETER;
+
+	if (_ePriority < VMOfferPriorityVeryLow || _ePriority >= VMOfferPriorityMaximum)
+		return ERROR_INVALID_PARAMETER;
+
 	if (VirtualQuery(_pVirtualAddress, &_Info, sizeof(_Info)) == 0)
 		return GetLastError();
 
 	if (_Info.State != MEM_COMMIT)
 		return ERROR_INVALID_PARAMETER;
 
-
-	if ((char*)_pVirtualAddress + _uSize > (char*)_Info.BaseAddress + _Info.RegionSize)
+	if ((PBYTE)_pVirtualAddress + _uSize > (PBYTE)_Info.BaseAddress + _Info.RegionSize)
 		return ERROR_INVALID_PARAMETER;
 
+	/* Trim pages from Working Set to standby without discarding contents,
+	   so ReclaimVirtualMemory can safely report ERROR_SUCCESS. */
+	EvictWorkingSetRange(_pVirtualAddress, _uSize);
 	return ERROR_SUCCESS;
 }
 
@@ -206,119 +245,24 @@ ReclaimVirtualMemory(
 )
 {
 	MEMORY_BASIC_INFORMATION _Info;
+
+	if (!_pVirtualAddress || !_uSize)
+		return ERROR_INVALID_PARAMETER;
+
+	if (((ULONG_PTR)_pVirtualAddress & 0xFFF) || (_uSize & 0xFFF))
+		return ERROR_INVALID_PARAMETER;
+
 	if (VirtualQuery(_pVirtualAddress, &_Info, sizeof(_Info)) == 0)
 		return GetLastError();
 
 	if (_Info.State != MEM_COMMIT)
 		return ERROR_INVALID_PARAMETER;
 
-
-	if ((char*)_pVirtualAddress + _uSize > (char*)_Info.BaseAddress + _Info.RegionSize)
+	if ((const BYTE*)_pVirtualAddress + _uSize > (const BYTE*)_Info.BaseAddress + _Info.RegionSize)
 		return ERROR_INVALID_PARAMETER;
-			
-	return ERROR_SUCCESS;
-}
-
-static ULONG OfferVirtualMemoryInternal(
-	IN	PVOID			VirtualAddress,
-	IN	SIZE_T			Size,
-	IN	OFFER_PRIORITY	Priority,
-	IN	BOOL			DiscardMemory)
-{
-	NTSTATUS Status;
-	MEMORY_BASIC_INFORMATION BasicInformation;
-	PVOID VirtualAllocResult;
-	ULONG OldProtect;
-
-	//
-	// Parameter validation.
-	//
-
-	if (!VirtualAddress || !Size) {
-		return ERROR_INVALID_PARAMETER;
-	}
-
-	if ((ULONG_PTR) VirtualAddress & 0xFFF) {
-		// The virtual address must be page-aligned.
-		return ERROR_INVALID_PARAMETER;
-	}
-
-	if (Size & 0xFFF) {
-		// The size must be a multiple of the page size.
-		return ERROR_INVALID_PARAMETER;
-	}
-
-	ASSERT (Priority && Priority < VMOfferPriorityMaximum);
-
-	//
-	// Check to see if the memory region provided is valid.
-	// The entire region must be readable, writable, and committed.
-	//
-
-	Status = NtQueryVirtualMemory(
-		NtCurrentProcess(),
-		VirtualAddress,
-		MemoryBasicInformation,
-		&BasicInformation,
-		sizeof(BasicInformation),
-		NULL);
-
-	if (!NT_SUCCESS(Status)) {
-		return RtlNtStatusToDosError(Status);
-	}
-
-	if (BasicInformation.RegionSize < Size ||
-		BasicInformation.Protect != PAGE_READWRITE ||
-		BasicInformation.State != MEM_COMMIT) {
-
-		Status = STATUS_INVALID_PAGE_PROTECTION;
-		return RtlNtStatusToDosError(Status);
-	}
-
-	//
-	// Tell the kernel that we won't be needing the contents of this memory
-	// anymore.
-	//
-
-	VirtualAllocResult = VirtualAlloc(
-		VirtualAddress,
-		Size,
-		MEM_RESET,
-		PAGE_READWRITE);
-
-	if (VirtualAllocResult != VirtualAddress) {
-		return GetLastError();
-	}
-
-	if (DiscardMemory) {
-		VirtualUnlock(VirtualAddress, Size);
-	} else {
-		// If OfferVirtualMemory was called, then make those pages
-		// inaccessible.
-		VirtualProtect(VirtualAddress, Size, PAGE_NOACCESS, &OldProtect);
-	}
 
 	return ERROR_SUCCESS;
 }
-
-// ULONG WINAPI OfferVirtualMemory(
-	// IN	PVOID			VirtualAddress,
-	// IN	SIZE_T			Size,
-	// IN	OFFER_PRIORITY	Priority)
-// {
-	// DbgPrint(
-		// L"OfferVirtualMemory called\r\n\r\n"
-		// L"VirtualAddress: 0x%p\r\n"
-		// L"Size:           %lu",
-		// VirtualAddress,
-		// Size);
-
-	// if (!Priority || Priority >= VMOfferPriorityMaximum) {
-		// return ERROR_INVALID_PARAMETER;
-	// }
-
-	// return OfferVirtualMemoryInternal(VirtualAddress, Size, Priority, FALSE);
-// }
 
 DWORD
 WINAPI
@@ -327,12 +271,18 @@ DiscardVirtualMemory(
     _In_ SIZE_T _uSize
 )
 {
-    // if (const auto _pfnDiscardVirtualMemory = try_get_DiscardVirtualMemory())
-    // {
-        // return _pfnDiscardVirtualMemory(_pVirtualAddress, _uSize);
-    // }
+    if (!_pVirtualAddress || !_uSize)
+        return ERROR_INVALID_PARAMETER;
 
-    VirtualAlloc(_pVirtualAddress, _uSize, MEM_RESET, PAGE_NOACCESS);
+    if (((ULONG_PTR)_pVirtualAddress & 0xFFF) || (_uSize & 0xFFF))
+        return ERROR_INVALID_PARAMETER;
+
+    /* MEM_RESET marks pages discardable without altering protection or decommitting;
+       VirtualUnlock immediately evicts them from the process Working Set. */
+    if (!VirtualAlloc(_pVirtualAddress, _uSize, MEM_RESET, PAGE_READWRITE))
+        return GetLastError();
+
+    EvictWorkingSetRange(_pVirtualAddress, _uSize);
     return ERROR_SUCCESS;
 }
 
@@ -348,24 +298,96 @@ VirtualAlloc2(
         _In_ ULONG ParameterCount
         )
 {
-		ULONG i;
-        // if (const auto pVirtualAlloc2 = try_get_VirtualAlloc2())
-        // {
-            // return pVirtualAlloc2(Process, BaseAddress, Size, AllocationType, PageProtection, ExtendedParameters, ParameterCount);
-        // }
+        ULONG i;
+        BOOL HasNumaNode = FALSE;
+        DWORD NumaNode = NUMA_NO_PREFERRED_NODE;
+        POCA_MEM_ADDRESS_REQUIREMENTS AddrReq = NULL;
+        HANDLE TargetProcess = Process ? Process : GetCurrentProcess();
 
-        //尝试搜索 MemExtendedParameterNumaNode
+        if (AllocationType & MEM_RESERVE_PLACEHOLDER)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+        }
+
         if (ExtendedParameters && ParameterCount)
         {
-            for (i = 0; i != ParameterCount; ++i)
+            for (i = 0; i < ParameterCount; ++i)
             {
                 if (ExtendedParameters[i].Type == MemExtendedParameterNumaNode)
                 {
-                    return VirtualAllocExNuma(Process, BaseAddress, Size, AllocationType, PageProtection, ExtendedParameters[i].ULong);
+                    HasNumaNode = TRUE;
+                    NumaNode = ExtendedParameters[i].ULong;
+                }
+                else if (ExtendedParameters[i].Type == MemExtendedParameterAddressRequirements)
+                {
+                    AddrReq = (POCA_MEM_ADDRESS_REQUIREMENTS)ExtendedParameters[i].Pointer;
                 }
             }
         }
 
-        //尽力了，只能调用VirtualAllocEx。
-        return VirtualAllocEx(Process, BaseAddress, Size, AllocationType, PageProtection);
+        if (AddrReq != NULL && BaseAddress == NULL && Size > 0)
+        {
+            SYSTEM_INFO SysInfo;
+            ULONG_PTR MinAddr;
+            ULONG_PTR MaxAddr;
+            SIZE_T Align;
+            ULONG_PTR Cursor;
+            ULONG Attempts = 0;
+
+            GetSystemInfo(&SysInfo);
+            MinAddr = (ULONG_PTR)SysInfo.lpMinimumApplicationAddress;
+            MaxAddr = (ULONG_PTR)SysInfo.lpMaximumApplicationAddress;
+
+            if (AddrReq->LowestStartingAddress)
+            {
+                if ((ULONG_PTR)AddrReq->LowestStartingAddress > MinAddr)
+                    MinAddr = (ULONG_PTR)AddrReq->LowestStartingAddress;
+            }
+            if (AddrReq->HighestEndingAddress)
+            {
+                if ((ULONG_PTR)AddrReq->HighestEndingAddress < MaxAddr)
+                    MaxAddr = (ULONG_PTR)AddrReq->HighestEndingAddress;
+            }
+
+            Align = AddrReq->Alignment ? AddrReq->Alignment : SysInfo.dwAllocationGranularity;
+            if (Align < SysInfo.dwAllocationGranularity || (Align & (Align - 1)) != 0)
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return NULL;
+            }
+
+            Cursor = (MinAddr + Align - 1) & ~(Align - 1);
+            while (Cursor >= MinAddr && Cursor + Size > Cursor && Cursor + Size - 1 <= MaxAddr && Attempts < 1024)
+            {
+                MEMORY_BASIC_INFORMATION Mbi;
+                Attempts++;
+
+                if (VirtualQueryEx(TargetProcess, (LPCVOID)Cursor, &Mbi, sizeof(Mbi)) == 0)
+                    break;
+
+                if (Mbi.State == MEM_FREE &&
+                    ((ULONG_PTR)Mbi.BaseAddress + Mbi.RegionSize) >= Cursor + Size)
+                {
+                    PVOID Result = HasNumaNode
+                        ? VirtualAllocExNuma(TargetProcess, (LPVOID)Cursor, Size, AllocationType, PageProtection, NumaNode)
+                        : VirtualAllocEx(TargetProcess, (LPVOID)Cursor, Size, AllocationType, PageProtection);
+                    if (Result != NULL)
+                        return Result;
+                }
+
+                if ((ULONG_PTR)Mbi.BaseAddress + Mbi.RegionSize <= Cursor)
+                    break;
+
+                Cursor = (((ULONG_PTR)Mbi.BaseAddress + Mbi.RegionSize) + Align - 1) & ~(Align - 1);
+            }
+
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return NULL;
+        }
+
+        if (HasNumaNode)
+            return VirtualAllocExNuma(TargetProcess, BaseAddress, Size, AllocationType, PageProtection, NumaNode);
+
+        return VirtualAllocEx(TargetProcess, BaseAddress, Size, AllocationType, PageProtection);
 }
