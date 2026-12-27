@@ -15,10 +15,14 @@ Abstract:
     V8 cages, Steam/Electron) reserve 144-204 GB per process assuming Windows 8.1+
     zero-cost MEM_RESERVE, exhausting CommitLimit while physical RAM is free.
 
-    This module hooks ntdll virtual memory syscalls in-process via trampolines
-    (without modifying ntdll.dll on disk) and backs large (>= 256 MB) pure
-    MEM_RESERVE regions lazily in 2 MB kernel sub-VADs on MEM_COMMIT, releasing
-    empty 2 MB sub-VADs back to the kernel on MEM_DECOMMIT.
+    ntext.spec exports the Nt*Internal functions below under the native names,
+    so kernel32 and kernelex, which import them from ntext, go through this
+    module. The original services are called directly in ntdll. Large (>= 256 MB)
+    pure MEM_RESERVE regions are backed lazily in 2 MB kernel sub-VADs on
+    MEM_COMMIT; empty sub-VADs are released on MEM_DECOMMIT.
+
+    Calls made inside ntdll (heap, loader) do not pass through here. Explicit
+    shadow regions therefore stay away from the usual image base ranges.
 
 --*/
 
@@ -52,52 +56,14 @@ Abstract:
 /* Dedicated 4 TB band for BaseAddress == NULL shadow reservations */
 #define SHADOW_AUTO_BASE            ((ULONG_PTR)0x0000020000000000ULL)
 #define SHADOW_AUTO_LIMIT           ((ULONG_PTR)0x0000060000000000ULL)
-#define SHADOW_MIN_EXPLICIT_BASE    ((ULONG_PTR)0x0000000100000000ULL)
+/* Caller-supplied bases: skip default EXE/DLL bases (0x140000000, 0x180000000)
+   and the system DLL area at the top of the 8 TB address space */
+#define SHADOW_MIN_EXPLICIT_BASE    ((ULONG_PTR)0x0000001000000000ULL)
+#define SHADOW_MAX_EXPLICIT_END     ((ULONG_PTR)0x000007F000000000ULL)
 #define SHADOW_MAX_USER_VA          ((ULONG_PTR)0x000007FFFFFE0000ULL)
 
 #define SHADOW_ALIGN_DOWN(v, a)     ((ULONG_PTR)(v) & ~((ULONG_PTR)(a) - 1))
 #define SHADOW_ALIGN_UP(v, a)       (((ULONG_PTR)(v) + ((ULONG_PTR)(a) - 1)) & ~((ULONG_PTR)(a) - 1))
-
-typedef NTSTATUS (NTAPI *PFN_NtAllocateVirtualMemory)(
-    HANDLE ProcessHandle,
-    PVOID *BaseAddress,
-    ULONG_PTR ZeroBits,
-    PSIZE_T RegionSize,
-    ULONG AllocationType,
-    ULONG Protect);
-
-typedef NTSTATUS (NTAPI *PFN_NtFreeVirtualMemory)(
-    HANDLE ProcessHandle,
-    PVOID *BaseAddress,
-    PSIZE_T RegionSize,
-    ULONG FreeType);
-
-typedef NTSTATUS (NTAPI *PFN_NtQueryVirtualMemory)(
-    HANDLE ProcessHandle,
-    PVOID BaseAddress,
-    MEMORY_INFORMATION_CLASS MemoryInformationClass,
-    PVOID MemoryInformation,
-    SIZE_T MemoryInformationLength,
-    PSIZE_T ReturnLength);
-
-typedef NTSTATUS (NTAPI *PFN_NtProtectVirtualMemory)(
-    HANDLE ProcessHandle,
-    PVOID *BaseAddress,
-    PSIZE_T RegionSize,
-    ULONG NewProtect,
-    PULONG OldProtect);
-
-typedef NTSTATUS (NTAPI *PFN_NtMapViewOfSection)(
-    HANDLE SectionHandle,
-    HANDLE ProcessHandle,
-    PVOID *BaseAddress,
-    ULONG_PTR ZeroBits,
-    SIZE_T CommitSize,
-    PLARGE_INTEGER SectionOffset,
-    PSIZE_T ViewSize,
-    SECTION_INHERIT InheritDisposition,
-    ULONG AllocationType,
-    ULONG Win32Protect);
 
 typedef struct _SHADOW_VM_REGION
 {
@@ -111,11 +77,6 @@ typedef struct _SHADOW_VM_REGION
     SIZE_T    BitmapBytes;
 } SHADOW_VM_REGION, *PSHADOW_VM_REGION;
 
-static PFN_NtAllocateVirtualMemory g_pNtAllocateVirtualMemoryNative = NULL;
-static PFN_NtFreeVirtualMemory     g_pNtFreeVirtualMemoryNative     = NULL;
-static PFN_NtQueryVirtualMemory    g_pNtQueryVirtualMemoryNative    = NULL;
-static PFN_NtProtectVirtualMemory  g_pNtProtectVirtualMemoryNative  = NULL;
-static PFN_NtMapViewOfSection      g_pNtMapViewOfSectionNative      = NULL;
 
 static RTL_CRITICAL_SECTION        g_ShadowVmLock;
 static BOOLEAN                     g_ShadowVmInitialized = FALSE;
@@ -279,7 +240,7 @@ ShadowIsKernelRangeFree(
     if (Start + Length < Start || Start + Length > SHADOW_MAX_USER_VA)
         return FALSE;
 
-    Status = g_pNtQueryVirtualMemoryNative(NtCurrentProcess(),
+    Status = NtQueryVirtualMemory(NtCurrentProcess(),
                                            (PVOID)Start,
                                            MemoryBasicInformation,
                                            &Mbi,
@@ -317,7 +278,7 @@ ShadowTryReleaseEmptyChunkLocked(
     ChunkBase = ShadowChunkStart(Region, ChunkIndex);
     ChunkLen = ShadowChunkLength(Region, ChunkIndex);
 
-    Status = g_pNtQueryVirtualMemoryNative(NtCurrentProcess(),
+    Status = NtQueryVirtualMemory(NtCurrentProcess(),
                                            (PVOID)ChunkBase,
                                            MemoryBasicInformation,
                                            &Mbi,
@@ -331,7 +292,7 @@ ShadowTryReleaseEmptyChunkLocked(
         PVOID FreeBase = (PVOID)ChunkBase;
         SIZE_T FreeSize = 0;
 
-        if (NT_SUCCESS(g_pNtFreeVirtualMemoryNative(NtCurrentProcess(),
+        if (NT_SUCCESS(NtFreeVirtualMemory(NtCurrentProcess(),
                                                     &FreeBase,
                                                     &FreeSize,
                                                     MEM_RELEASE)))
@@ -365,7 +326,7 @@ ShadowReleaseAllChunksLocked(
                 {
                     PVOID FreeBase = (PVOID)ShadowChunkStart(Region, ChunkIdx);
                     SIZE_T FreeSize = 0;
-                    g_pNtFreeVirtualMemoryNative(NtCurrentProcess(),
+                    NtFreeVirtualMemory(NtCurrentProcess(),
                                                  &FreeBase,
                                                  &FreeSize,
                                                  MEM_RELEASE);
@@ -463,7 +424,7 @@ ShadowRegisterRegionLocked(
     ChunkCount = (VisibleSize + SHADOW_CHUNK_SIZE - 1) / SHADOW_CHUNK_SIZE;
     BitmapSize = SHADOW_ALIGN_UP((ChunkCount + 7) >> 3, SHADOW_PAGE_SIZE);
 
-    Status = g_pNtAllocateVirtualMemoryNative(NtCurrentProcess(),
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(),
                                               &Bitmap,
                                               0,
                                               &BitmapSize,
@@ -521,7 +482,7 @@ ShadowCommitRangeLocked(
             if (!ShadowBitmapGet(Region, c))
                 return STATUS_NOT_COMMITTED;
 
-            Status = g_pNtAllocateVirtualMemoryNative(NtCurrentProcess(),
+            Status = NtAllocateVirtualMemory(NtCurrentProcess(),
                                                       &NativeBase,
                                                       0,
                                                       &NativeSize,
@@ -541,7 +502,7 @@ ShadowCommitRangeLocked(
             PVOID ChunkBase = (PVOID)ShadowChunkStart(Region, c);
             SIZE_T ChunkLen = ShadowChunkLength(Region, c);
 
-            Status = g_pNtAllocateVirtualMemoryNative(NtCurrentProcess(),
+            Status = NtAllocateVirtualMemory(NtCurrentProcess(),
                                                       &ChunkBase,
                                                       0,
                                                       &ChunkLen,
@@ -568,7 +529,7 @@ ShadowCommitRangeLocked(
         PVOID NativeBase = (PVOID)SubStart;
         SIZE_T NativeSize = (SIZE_T)(SubEnd - SubStart);
 
-        Status = g_pNtAllocateVirtualMemoryNative(NtCurrentProcess(),
+        Status = NtAllocateVirtualMemory(NtCurrentProcess(),
                                                   &NativeBase,
                                                   0,
                                                   &NativeSize,
@@ -611,7 +572,7 @@ ShadowFindFreeKernelAddressLocked(
             continue;
         }
 
-        Status = g_pNtQueryVirtualMemoryNative(NtCurrentProcess(),
+        Status = NtQueryVirtualMemory(NtCurrentProcess(),
                                                (PVOID)Cursor,
                                                MemoryBasicInformation,
                                                &Mbi,
@@ -640,9 +601,9 @@ ShadowFindFreeKernelAddressLocked(
     return 0;
 }
 
-static NTSTATUS
+NTSTATUS
 NTAPI
-HookNtAllocateVirtualMemory(
+NtAllocateVirtualMemoryInternal(
     IN HANDLE ProcessHandle,
     IN OUT PVOID *BaseAddress,
     IN ULONG_PTR ZeroBits,
@@ -654,9 +615,9 @@ HookNtAllocateVirtualMemory(
     SIZE_T ReqSize;
     NTSTATUS Status;
 
-    if (ProcessHandle != NtCurrentProcess() || !BaseAddress || !RegionSize)
+    if (!g_ShadowVmInitialized || ProcessHandle != NtCurrentProcess() || !BaseAddress || !RegionSize)
     {
-        return g_pNtAllocateVirtualMemoryNative(ProcessHandle,
+        return NtAllocateVirtualMemory(ProcessHandle,
                                                 BaseAddress,
                                                 ZeroBits,
                                                 RegionSize,
@@ -674,7 +635,7 @@ HookNtAllocateVirtualMemory(
          Protect != PAGE_NOACCESS ||
          ReqSize < SHADOW_MIN_SIZE))
     {
-        return g_pNtAllocateVirtualMemoryNative(ProcessHandle,
+        return NtAllocateVirtualMemory(ProcessHandle,
                                                 BaseAddress,
                                                 ZeroBits,
                                                 RegionSize,
@@ -750,7 +711,7 @@ HookNtAllocateVirtualMemory(
             VisibleSize = (SIZE_T)(VisibleEnd - AlignedBase);
             VaSize = (SIZE_T)(VaEnd - AlignedBase);
 
-            if (AlignedBase >= SHADOW_MIN_EXPLICIT_BASE && VaEnd <= SHADOW_MAX_USER_VA)
+            if (AlignedBase >= SHADOW_MIN_EXPLICIT_BASE && VaEnd <= SHADOW_MAX_EXPLICIT_END)
             {
                 RtlEnterCriticalSection(&g_ShadowVmLock);
                 if (ShadowFindOverlapLocked(AlignedBase, VaEnd) != NULL)
@@ -822,7 +783,7 @@ HookNtAllocateVirtualMemory(
     }
 
     /* Case 4: Native kernel allocation + lock-free post-check for BaseAddress == NULL collisions */
-    Status = g_pNtAllocateVirtualMemoryNative(ProcessHandle,
+    Status = NtAllocateVirtualMemory(ProcessHandle,
                                               BaseAddress,
                                               ZeroBits,
                                               RegionSize,
@@ -846,7 +807,7 @@ HookNtAllocateVirtualMemory(
                 SIZE_T FreeSize = 0;
                 ULONG_PTR AltBase;
 
-                g_pNtFreeVirtualMemoryNative(NtCurrentProcess(), &FreeBase, &FreeSize, MEM_RELEASE);
+                NtFreeVirtualMemory(NtCurrentProcess(), &FreeBase, &FreeSize, MEM_RELEASE);
                 AltBase = ShadowFindFreeKernelAddressLocked(Overlap->Base + Overlap->VaSize,
                                                             OutVaSize,
                                                             AllocationType);
@@ -854,7 +815,7 @@ HookNtAllocateVirtualMemory(
                 {
                     PVOID RetryBase = (PVOID)AltBase;
                     SIZE_T RetrySize = ReqSize;
-                    Status = g_pNtAllocateVirtualMemoryNative(ProcessHandle,
+                    Status = NtAllocateVirtualMemory(ProcessHandle,
                                                               &RetryBase,
                                                               ZeroBits,
                                                               &RetrySize,
@@ -878,9 +839,9 @@ HookNtAllocateVirtualMemory(
     return Status;
 }
 
-static NTSTATUS
+NTSTATUS
 NTAPI
-HookNtFreeVirtualMemory(
+NtFreeVirtualMemoryInternal(
     IN HANDLE ProcessHandle,
     IN OUT PVOID *BaseAddress,
     IN OUT PSIZE_T RegionSize,
@@ -892,7 +853,7 @@ HookNtFreeVirtualMemory(
 
     if (ProcessHandle != NtCurrentProcess() || !BaseAddress || !RegionSize || g_ShadowActiveCount == 0)
     {
-        return g_pNtFreeVirtualMemoryNative(ProcessHandle, BaseAddress, RegionSize, FreeType);
+        return NtFreeVirtualMemory(ProcessHandle, BaseAddress, RegionSize, FreeType);
     }
 
     ReqBase = (ULONG_PTR)*BaseAddress;
@@ -900,7 +861,7 @@ HookNtFreeVirtualMemory(
 
     if (!ShadowMightContainLockFree(ReqBase))
     {
-        return g_pNtFreeVirtualMemoryNative(ProcessHandle, BaseAddress, RegionSize, FreeType);
+        return NtFreeVirtualMemory(ProcessHandle, BaseAddress, RegionSize, FreeType);
     }
 
     RtlEnterCriticalSection(&g_ShadowVmLock);
@@ -908,7 +869,7 @@ HookNtFreeVirtualMemory(
     if (Region == NULL)
     {
         RtlLeaveCriticalSection(&g_ShadowVmLock);
-        return g_pNtFreeVirtualMemoryNative(ProcessHandle, BaseAddress, RegionSize, FreeType);
+        return NtFreeVirtualMemory(ProcessHandle, BaseAddress, RegionSize, FreeType);
     }
 
     if (FreeType == MEM_RELEASE)
@@ -935,7 +896,7 @@ HookNtFreeVirtualMemory(
 
             if (BmpBase != NULL)
             {
-                g_pNtFreeVirtualMemoryNative(NtCurrentProcess(), &BmpBase, &BmpFreeSize, MEM_RELEASE);
+                NtFreeVirtualMemory(NtCurrentProcess(), &BmpBase, &BmpFreeSize, MEM_RELEASE);
             }
 
             RtlZeroMemory(Region, sizeof(*Region));
@@ -966,7 +927,7 @@ HookNtFreeVirtualMemory(
                 {
                     PVOID FreeBase = (PVOID)ShadowChunkStart(Region, c);
                     SIZE_T FreeSize = 0;
-                    g_pNtFreeVirtualMemoryNative(NtCurrentProcess(), &FreeBase, &FreeSize, MEM_RELEASE);
+                    NtFreeVirtualMemory(NtCurrentProcess(), &FreeBase, &FreeSize, MEM_RELEASE);
                     ShadowBitmapClear(Region, c);
                 }
                 else
@@ -974,7 +935,7 @@ HookNtFreeVirtualMemory(
                     ULONG_PTR ChunkEnd = ShadowChunkStart(Region, c) + ShadowChunkLength(Region, c);
                     PVOID DecBase = (PVOID)RelStart;
                     SIZE_T DecSize = (SIZE_T)(ChunkEnd - RelStart);
-                    g_pNtFreeVirtualMemoryNative(NtCurrentProcess(), &DecBase, &DecSize, MEM_DECOMMIT);
+                    NtFreeVirtualMemory(NtCurrentProcess(), &DecBase, &DecSize, MEM_DECOMMIT);
                     ShadowTryReleaseEmptyChunkLocked(Region, c);
                 }
             }
@@ -1050,7 +1011,7 @@ HookNtFreeVirtualMemory(
             {
                 PVOID FreeBase = (PVOID)ChunkBase;
                 SIZE_T FreeSize = 0;
-                if (NT_SUCCESS(g_pNtFreeVirtualMemoryNative(NtCurrentProcess(),
+                if (NT_SUCCESS(NtFreeVirtualMemory(NtCurrentProcess(),
                                                             &FreeBase,
                                                             &FreeSize,
                                                             MEM_RELEASE)))
@@ -1062,7 +1023,7 @@ HookNtFreeVirtualMemory(
 
             NativeBase = (PVOID)SubStart;
             NativeSize = (SIZE_T)(SubEnd - SubStart);
-            g_pNtFreeVirtualMemoryNative(NtCurrentProcess(),
+            NtFreeVirtualMemory(NtCurrentProcess(),
                                          &NativeBase,
                                          &NativeSize,
                                          MEM_DECOMMIT);
@@ -1079,9 +1040,9 @@ HookNtFreeVirtualMemory(
     return STATUS_INVALID_PARAMETER_4;
 }
 
-static NTSTATUS
+NTSTATUS
 NTAPI
-HookNtProtectVirtualMemory(
+NtProtectVirtualMemoryInternal(
     IN HANDLE ProcessHandle,
     IN OUT PVOID *BaseAddress,
     IN OUT PSIZE_T RegionSize,
@@ -1105,7 +1066,7 @@ HookNtProtectVirtualMemory(
         !OldProtect ||
         g_ShadowActiveCount == 0)
     {
-        return g_pNtProtectVirtualMemoryNative(ProcessHandle,
+        return NtProtectVirtualMemory(ProcessHandle,
                                                BaseAddress,
                                                RegionSize,
                                                NewProtect,
@@ -1117,7 +1078,7 @@ HookNtProtectVirtualMemory(
 
     if (!ShadowMightContainLockFree(ReqBase))
     {
-        return g_pNtProtectVirtualMemoryNative(ProcessHandle,
+        return NtProtectVirtualMemory(ProcessHandle,
                                                BaseAddress,
                                                RegionSize,
                                                NewProtect,
@@ -1129,7 +1090,7 @@ HookNtProtectVirtualMemory(
     if (Region == NULL)
     {
         RtlLeaveCriticalSection(&g_ShadowVmLock);
-        return g_pNtProtectVirtualMemoryNative(ProcessHandle,
+        return NtProtectVirtualMemory(ProcessHandle,
                                                BaseAddress,
                                                RegionSize,
                                                NewProtect,
@@ -1172,7 +1133,7 @@ HookNtProtectVirtualMemory(
         SIZE_T NativeSize = (SIZE_T)(SubEnd - SubStart);
         ULONG ChunkOldProtect = 0;
 
-        Status = g_pNtProtectVirtualMemoryNative(NtCurrentProcess(),
+        Status = NtProtectVirtualMemory(NtCurrentProcess(),
                                                  &NativeBase,
                                                  &NativeSize,
                                                  NewProtect,
@@ -1195,9 +1156,9 @@ HookNtProtectVirtualMemory(
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS
+NTSTATUS
 NTAPI
-HookNtQueryVirtualMemory(
+NtQueryVirtualMemoryInternal(
     IN HANDLE ProcessHandle,
     IN PVOID BaseAddress,
     IN MEMORY_INFORMATION_CLASS MemoryInformationClass,
@@ -1215,7 +1176,7 @@ HookNtQueryVirtualMemory(
         MemoryInformationLength < sizeof(MEMORY_BASIC_INFORMATION) ||
         g_ShadowActiveCount == 0)
     {
-        return g_pNtQueryVirtualMemoryNative(ProcessHandle,
+        return NtQueryVirtualMemory(ProcessHandle,
                                              BaseAddress,
                                              MemoryInformationClass,
                                              MemoryInformation,
@@ -1232,7 +1193,7 @@ HookNtQueryVirtualMemory(
     {
         ULONG i;
 
-        Status = g_pNtQueryVirtualMemoryNative(ProcessHandle,
+        Status = NtQueryVirtualMemory(ProcessHandle,
                                                BaseAddress,
                                                MemoryInformationClass,
                                                MemoryInformation,
@@ -1314,7 +1275,7 @@ HookNtQueryVirtualMemory(
         else
         {
             SIZE_T NativeRet = 0;
-            Status = g_pNtQueryVirtualMemoryNative(NtCurrentProcess(),
+            Status = NtQueryVirtualMemory(NtCurrentProcess(),
                                                    (PVOID)QueryAddr,
                                                    MemoryBasicInformation,
                                                    &Mbi,
@@ -1352,7 +1313,7 @@ HookNtQueryVirtualMemory(
                     {
                         MEMORY_BASIC_INFORMATION NextMbi;
                         SIZE_T NextRet = 0;
-                        if (NT_SUCCESS(g_pNtQueryVirtualMemoryNative(NtCurrentProcess(),
+                        if (NT_SUCCESS(NtQueryVirtualMemory(NtCurrentProcess(),
                                                                      (PVOID)NextStart,
                                                                      MemoryBasicInformation,
                                                                      &NextMbi,
@@ -1378,7 +1339,7 @@ HookNtQueryVirtualMemory(
                     if (!ShadowBitmapGet(Region, NextIdx))
                         break;
 
-                    if (NT_SUCCESS(g_pNtQueryVirtualMemoryNative(NtCurrentProcess(),
+                    if (NT_SUCCESS(NtQueryVirtualMemory(NtCurrentProcess(),
                                                                  (PVOID)NextStart,
                                                                  MemoryBasicInformation,
                                                                  &NextMbi,
@@ -1413,7 +1374,7 @@ HookNtQueryVirtualMemory(
     }
 
     /* Outside shadow regions: query native kernel and clamp MEM_FREE before next shadow region */
-    Status = g_pNtQueryVirtualMemoryNative(ProcessHandle,
+    Status = NtQueryVirtualMemory(ProcessHandle,
                                            BaseAddress,
                                            MemoryInformationClass,
                                            MemoryInformation,
@@ -1450,9 +1411,9 @@ HookNtQueryVirtualMemory(
     return Status;
 }
 
-static NTSTATUS
+NTSTATUS
 NTAPI
-HookNtMapViewOfSection(
+NtMapViewOfSectionInternal(
     IN HANDLE SectionHandle,
     IN HANDLE ProcessHandle,
     IN OUT PVOID *BaseAddress,
@@ -1469,7 +1430,7 @@ HookNtMapViewOfSection(
 
     if (ProcessHandle != NtCurrentProcess() || !BaseAddress || !ViewSize || g_ShadowActiveCount == 0)
     {
-        return g_pNtMapViewOfSectionNative(SectionHandle,
+        return NtMapViewOfSection(SectionHandle,
                                            ProcessHandle,
                                            BaseAddress,
                                            ZeroBits,
@@ -1500,7 +1461,7 @@ HookNtMapViewOfSection(
         }
     }
 
-    Status = g_pNtMapViewOfSectionNative(SectionHandle,
+    Status = NtMapViewOfSection(SectionHandle,
                                          ProcessHandle,
                                          BaseAddress,
                                          ZeroBits,
@@ -1534,7 +1495,7 @@ HookNtMapViewOfSection(
                 {
                     PVOID RetryBase = (PVOID)AltBase;
                     SIZE_T RetryViewSize = *ViewSize;
-                    Status = g_pNtMapViewOfSectionNative(SectionHandle,
+                    Status = NtMapViewOfSection(SectionHandle,
                                                          ProcessHandle,
                                                          &RetryBase,
                                                          ZeroBits,
@@ -1562,142 +1523,12 @@ HookNtMapViewOfSection(
     return Status;
 }
 
-static BOOLEAN
-IsExpectedX64SyscallStub(
-    IN PBYTE Stub)
-{
-    return (Stub[0] == 0x4C && Stub[1] == 0x8B && Stub[2] == 0xD1 &&
-            Stub[3] == 0xB8 && Stub[8] == 0x0F && Stub[9] == 0x05 && Stub[10] == 0xC3);
-}
-
-static VOID
-PatchX64Stub(
-    IN PBYTE Stub,
-    IN PVOID Target)
-{
-    PVOID ProtectBase = Stub;
-    SIZE_T ProtectSize = 16;
-    ULONG OldProtect = 0;
-    ULONG_PTR TargetAddr = (ULONG_PTR)Target;
-
-    if (!NT_SUCCESS(g_pNtProtectVirtualMemoryNative(NtCurrentProcess(),
-                                                    &ProtectBase,
-                                                    &ProtectSize,
-                                                    PAGE_EXECUTE_READWRITE,
-                                                    &OldProtect)))
-    {
-        return;
-    }
-
-    Stub[0] = 0x48;
-    Stub[1] = 0xB8;
-    RtlCopyMemory(Stub + 2, &TargetAddr, sizeof(TargetAddr));
-    Stub[10] = 0xFF;
-    Stub[11] = 0xE0;
-
-    NtFlushInstructionCache(NtCurrentProcess(), Stub, 16);
-    g_pNtProtectVirtualMemoryNative(NtCurrentProcess(),
-                                    &ProtectBase,
-                                    &ProtectSize,
-                                    OldProtect,
-                                    &OldProtect);
-}
-
 VOID
 NTAPI
 NtextInitShadowVm(VOID)
 {
-    UNICODE_STRING NtDllName;
-    PVOID NtDllBase = NULL;
-    ANSI_STRING ProcName;
-    PBYTE StubAlloc = NULL;
-    PBYTE StubFree = NULL;
-    PBYTE StubQuery = NULL;
-    PBYTE StubProtect = NULL;
-    PBYTE StubMap = NULL;
-    BOOLEAN HookMap = FALSE;
-    PVOID TrampolinePage = NULL;
-    SIZE_T RegionSize = SHADOW_PAGE_SIZE;
-    PVOID ProtectBase;
-    SIZE_T ProtectSize;
-    ULONG OldProtect = 0;
-    NTSTATUS Status;
-
-    if (g_ShadowVmInitialized)
-        return;
-
-    RtlInitUnicodeString(&NtDllName, L"ntdll.dll");
-    if (!NT_SUCCESS(LdrGetDllHandle(NULL, NULL, &NtDllName, &NtDllBase)) || !NtDllBase)
-        return;
-
-    RtlInitAnsiString(&ProcName, "NtAllocateVirtualMemory");
-    if (!NT_SUCCESS(LdrGetProcedureAddress(NtDllBase, &ProcName, 0, (PVOID *)&StubAlloc)) || !StubAlloc)
-        return;
-    RtlInitAnsiString(&ProcName, "NtFreeVirtualMemory");
-    if (!NT_SUCCESS(LdrGetProcedureAddress(NtDllBase, &ProcName, 0, (PVOID *)&StubFree)) || !StubFree)
-        return;
-    RtlInitAnsiString(&ProcName, "NtQueryVirtualMemory");
-    if (!NT_SUCCESS(LdrGetProcedureAddress(NtDllBase, &ProcName, 0, (PVOID *)&StubQuery)) || !StubQuery)
-        return;
-    RtlInitAnsiString(&ProcName, "NtProtectVirtualMemory");
-    if (!NT_SUCCESS(LdrGetProcedureAddress(NtDllBase, &ProcName, 0, (PVOID *)&StubProtect)) || !StubProtect)
-        return;
-    RtlInitAnsiString(&ProcName, "NtMapViewOfSection");
-    if (NT_SUCCESS(LdrGetProcedureAddress(NtDllBase, &ProcName, 0, (PVOID *)&StubMap)) &&
-        StubMap &&
-        IsExpectedX64SyscallStub(StubMap))
-    {
-        HookMap = TRUE;
-    }
-
-    /* Sandboxed child processes (Chromium/Opera/Steam) pre-hook NtMapViewOfSection
-       before ntext!LdrInitialize runs, so only require clean stubs for the 4 core
-       virtual memory syscalls and hook NtMapViewOfSection optionally. */
-    if (!IsExpectedX64SyscallStub(StubAlloc) ||
-        !IsExpectedX64SyscallStub(StubFree) ||
-        !IsExpectedX64SyscallStub(StubQuery) ||
-        !IsExpectedX64SyscallStub(StubProtect))
-    {
-        return;
-    }
-
-    Status = NtAllocateVirtualMemory(NtCurrentProcess(),
-                                     &TrampolinePage,
-                                     0,
-                                     &RegionSize,
-                                     MEM_COMMIT | MEM_RESERVE,
-                                     PAGE_EXECUTE_READWRITE);
-    if (!NT_SUCCESS(Status) || !TrampolinePage)
-        return;
-
-    RtlCopyMemory((PBYTE)TrampolinePage + 0x00, StubAlloc, 11);
-    RtlCopyMemory((PBYTE)TrampolinePage + 0x10, StubFree, 11);
-    RtlCopyMemory((PBYTE)TrampolinePage + 0x20, StubQuery, 11);
-    RtlCopyMemory((PBYTE)TrampolinePage + 0x30, StubProtect, 11);
-    if (HookMap)
-        RtlCopyMemory((PBYTE)TrampolinePage + 0x40, StubMap, 11);
-    NtFlushInstructionCache(NtCurrentProcess(), TrampolinePage, 0x50);
-
-    ProtectBase = TrampolinePage;
-    ProtectSize = RegionSize;
-    NtProtectVirtualMemory(NtCurrentProcess(), &ProtectBase, &ProtectSize, PAGE_EXECUTE_READ, &OldProtect);
-
-    g_pNtAllocateVirtualMemoryNative = (PFN_NtAllocateVirtualMemory)((PBYTE)TrampolinePage + 0x00);
-    g_pNtFreeVirtualMemoryNative     = (PFN_NtFreeVirtualMemory)((PBYTE)TrampolinePage + 0x10);
-    g_pNtQueryVirtualMemoryNative    = (PFN_NtQueryVirtualMemory)((PBYTE)TrampolinePage + 0x20);
-    g_pNtProtectVirtualMemoryNative  = (PFN_NtProtectVirtualMemory)((PBYTE)TrampolinePage + 0x30);
-    if (HookMap)
-        g_pNtMapViewOfSectionNative  = (PFN_NtMapViewOfSection)((PBYTE)TrampolinePage + 0x40);
-
     RtlInitializeCriticalSection(&g_ShadowVmLock);
     g_ShadowVmInitialized = TRUE;
-
-    PatchX64Stub(StubAlloc, (PVOID)HookNtAllocateVirtualMemory);
-    PatchX64Stub(StubFree, (PVOID)HookNtFreeVirtualMemory);
-    PatchX64Stub(StubQuery, (PVOID)HookNtQueryVirtualMemory);
-    PatchX64Stub(StubProtect, (PVOID)HookNtProtectVirtualMemory);
-    if (HookMap)
-        PatchX64Stub(StubMap, (PVOID)HookNtMapViewOfSection);
 }
 
 #else

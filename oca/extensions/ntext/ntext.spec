@@ -98,7 +98,8 @@
 @ stdcall NtAllocateLocallyUniqueId(ptr)
 @ stdcall NtAllocateUserPhysicalPages(ptr ptr ptr)
 @ stdcall NtAllocateUuids(ptr ptr ptr ptr)
-@ stdcall NtAllocateVirtualMemory(long ptr ptr ptr long long)
+@ stdcall -arch=x86_64 NtAllocateVirtualMemory(long ptr ptr ptr long long) NtAllocateVirtualMemoryInternal
+@ stdcall -arch=i386 NtAllocateVirtualMemory(long ptr ptr ptr long long)
 @ stdcall NtAreMappedFilesTheSame(ptr ptr)
 @ stdcall NtAssignProcessToJobObject(long long)
 @ stdcall NtCallbackReturn(ptr long long)
@@ -164,7 +165,8 @@
 @ stdcall NtFlushVirtualMemory(long ptr ptr long)
 @ stdcall NtFlushWriteBuffer()
 @ stdcall NtFreeUserPhysicalPages(ptr ptr ptr)
-@ stdcall NtFreeVirtualMemory(long ptr ptr long)
+@ stdcall -arch=x86_64 NtFreeVirtualMemory(long ptr ptr long) NtFreeVirtualMemoryInternal
+@ stdcall -arch=i386 NtFreeVirtualMemory(long ptr ptr long)
 @ stdcall NtFsControlFile(long long long long long long long long long long)
 @ stdcall NtGetContextThread(long ptr)
 @ stdcall NtGetDevicePowerState(ptr ptr)
@@ -189,7 +191,8 @@
 @ stdcall NtMakeTemporaryObject(long)
 @ stdcall NtMapUserPhysicalPages(ptr ptr ptr)
 @ stdcall NtMapUserPhysicalPagesScatter(ptr ptr ptr)
-@ stdcall NtMapViewOfSection(long long ptr long long ptr ptr long long long)
+@ stdcall -arch=x86_64 NtMapViewOfSection(long long ptr long long ptr ptr long long long) NtMapViewOfSectionInternal
+@ stdcall -arch=i386 NtMapViewOfSection(long long ptr long long ptr ptr long long long)
 @ stdcall NtModifyBootEntry(ptr)
 @ stdcall NtNotifyChangeDirectoryFile(long long ptr ptr ptr ptr long long long)
 @ stdcall NtNotifyChangeKey(long long ptr ptr ptr long long ptr long long)
@@ -219,7 +222,8 @@
 @ stdcall NtPrivilegeCheck(ptr ptr ptr)
 @ stdcall NtPrivilegeObjectAuditAlarm(ptr ptr ptr long ptr long)
 @ stdcall NtPrivilegedServiceAuditAlarm(ptr ptr ptr ptr long)
-@ stdcall NtProtectVirtualMemory(long ptr ptr long ptr)
+@ stdcall -arch=x86_64 NtProtectVirtualMemory(long ptr ptr long ptr) NtProtectVirtualMemoryInternal
+@ stdcall -arch=i386 NtProtectVirtualMemory(long ptr ptr long ptr)
 @ stdcall NtPulseEvent(long ptr)
 @ stdcall NtQueryAttributesFile(ptr ptr)
 @ stdcall NtQueryBootEntryOrder(ptr ptr)
@@ -258,7 +262,8 @@
 @ stdcall NtQueryTimer(ptr long ptr long ptr)
 @ stdcall NtQueryTimerResolution(long long long)
 @ stdcall NtQueryValueKey(long long long long long long)
-@ stdcall NtQueryVirtualMemory(long ptr long ptr long ptr)
+@ stdcall -arch=x86_64 NtQueryVirtualMemory(long ptr long ptr long ptr) NtQueryVirtualMemoryInternal
+@ stdcall -arch=i386 NtQueryVirtualMemory(long ptr long ptr long ptr)
 @ stdcall NtQueryVolumeInformationFile(long ptr ptr long long)
 @ stdcall NtQueueApcThread(long ptr long long long)
 @ stdcall NtRaiseException(ptr ptr long)
@@ -876,7 +881,8 @@
 @ stdcall ZwAllocateLocallyUniqueId(ptr) NtAllocateLocallyUniqueId
 @ stdcall ZwAllocateUserPhysicalPages(ptr ptr ptr)
 @ stdcall ZwAllocateUuids(ptr ptr ptr ptr) NtAllocateUuids
-@ stdcall ZwAllocateVirtualMemory(long ptr ptr ptr long long) NtAllocateVirtualMemory
+@ stdcall -arch=x86_64 ZwAllocateVirtualMemory(long ptr ptr ptr long long) NtAllocateVirtualMemoryInternal
+@ stdcall -arch=i386 ZwAllocateVirtualMemory(long ptr ptr ptr long long) NtAllocateVirtualMemory
 @ stdcall ZwAreMappedFilesTheSame(ptr ptr) NtAreMappedFilesTheSame
 @ stdcall ZwAssignProcessToJobObject(long long) NtAssignProcessToJobObject
 @ stdcall ZwCallbackReturn(ptr long long)
@@ -942,7 +948,8 @@
 @ stdcall ZwFlushVirtualMemory(long ptr ptr long) NtFlushVirtualMemory
 @ stdcall ZwFlushWriteBuffer()
 @ stdcall ZwFreeUserPhysicalPages(ptr ptr ptr)
-@ stdcall ZwFreeVirtualMemory(long ptr ptr long) NtFreeVirtualMemory
+@ stdcall -arch=x86_64 ZwFreeVirtualMemory(long ptr ptr long) NtFreeVirtualMemoryInternal
+@ stdcall -arch=i386 ZwFreeVirtualMemory(long ptr ptr long) NtFreeVirtualMemory
 @ stdcall ZwFsControlFile(long long long long long long long long long long) NtFsControlFile
 @ stdcall ZwGetContextThread(long ptr) NtGetContextThread
 @ stdcall ZwGetDevicePowerState(ptr ptr)
@@ -967,7 +974,8 @@
 @ stdcall ZwMakeTemporaryObject(long) NtMakeTemporaryObject
 @ stdcall ZwMapUserPhysicalPages(ptr ptr ptr)
 @ stdcall ZwMapUserPhysicalPagesScatter(ptr ptr ptr)
-@ stdcall ZwMapViewOfSection(long long ptr long long ptr ptr long long long) NtMapViewOfSection
+@ stdcall -arch=x86_64 ZwMapViewOfSection(long long ptr long long ptr ptr long long long) NtMapViewOfSectionInternal
+@ stdcall -arch=i386 ZwMapViewOfSection(long long ptr long long ptr ptr long long long) NtMapViewOfSection
 @ stdcall ZwModifyBootEntry(ptr) NtModifyBootEntry
 @ stdcall ZwNotifyChangeDirectoryFile(long long ptr ptr ptr ptr long long long) NtNotifyChangeDirectoryFile
 @ stdcall ZwNotifyChangeKey(long long ptr ptr ptr long long ptr long long) NtNotifyChangeKey
@@ -997,7 +1005,8 @@
 @ stdcall ZwPrivilegeCheck(ptr ptr ptr) NtPrivilegeCheck
 @ stdcall ZwPrivilegeObjectAuditAlarm(ptr ptr ptr long ptr long)
 @ stdcall ZwPrivilegedServiceAuditAlarm(ptr ptr ptr ptr long)
-@ stdcall ZwProtectVirtualMemory(long ptr ptr long ptr) NtProtectVirtualMemory
+@ stdcall -arch=x86_64 ZwProtectVirtualMemory(long ptr ptr long ptr) NtProtectVirtualMemoryInternal
+@ stdcall -arch=i386 ZwProtectVirtualMemory(long ptr ptr long ptr) NtProtectVirtualMemory
 @ stdcall ZwPulseEvent(long ptr) NtPulseEvent
 @ stdcall ZwQueryAttributesFile(ptr ptr) NtQueryAttributesFile
 @ stdcall ZwQueryBootEntryOrder(ptr ptr) NtQueryBootEntryOrder
@@ -1039,7 +1048,8 @@
 @ stdcall ZwQueryTimer(ptr long ptr long ptr) NtQueryTimer
 @ stdcall ZwQueryTimerResolution(long long long) NtQueryTimerResolution
 @ stdcall ZwQueryValueKey(long ptr long ptr long ptr) NtQueryValueKey
-@ stdcall ZwQueryVirtualMemory(long ptr long ptr long ptr) NtQueryVirtualMemory
+@ stdcall -arch=x86_64 ZwQueryVirtualMemory(long ptr long ptr long ptr) NtQueryVirtualMemoryInternal
+@ stdcall -arch=i386 ZwQueryVirtualMemory(long ptr long ptr long ptr) NtQueryVirtualMemory
 @ stdcall ZwQueryVolumeInformationFile(long ptr ptr long long) NtQueryVolumeInformationFile
 @ stdcall ZwQueueApcThread(long ptr long long long) NtQueueApcThread
 @ stdcall ZwRaiseException(ptr ptr long) NtRaiseException
