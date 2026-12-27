@@ -28,6 +28,7 @@ list(APPEND SOURCE
 	ntapi/alpc.c	
 	ntapi/hooks.c	
 	ntapi/ntapi.c
+	ntapi/shadow_vm.c
 	ntapi/wnf.c
 	ntapi/worker.c
 	ldr/ldrapi.c
