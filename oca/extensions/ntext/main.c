@@ -34,6 +34,29 @@ VOID NTAPI NtextDisableKernel32NoSandbox(VOID);
 VOID NTAPI NtextInitShadowVm(VOID);
 BOOL IsUniprocessorMachine = FALSE;
 
+#if defined(_M_IX86)
+
+/* 32-bit TEB fields used under WOW64 */
+#define TEB32_TEB64_POINTER     0xF70   /* GdiBatchCount: address of the 64-bit TEB */
+#define TEB32_WOW_TEB_OFFSET    0xFDC   /* WowTebOffset, added in Windows 10 */
+
+// Windows 10 stores the offset from the 32-bit TEB to the 64-bit one in TEB.WowTebOffset
+static VOID
+NtextInitWowTebOffset(VOID)
+{
+    PUCHAR Teb32 = (PUCHAR)NtCurrentTeb();
+    ULONG Teb64;
+
+    if (NtCurrentTeb()->WOW32Reserved == NULL)
+        return;
+
+    Teb64 = *(PULONG)(Teb32 + TEB32_TEB64_POINTER);
+    if (Teb64 != 0 && Teb64 < (ULONG)Teb32 && *(PLONG)(Teb32 + TEB32_WOW_TEB_OFFSET) == 0)
+        *(PLONG)(Teb32 + TEB32_WOW_TEB_OFFSET) = (LONG)(Teb64 - (ULONG)Teb32);
+}
+
+#endif
+
 /*****************************************************
  *      DllMain
  */
@@ -45,6 +68,11 @@ LdrInitialize(
 	LPVOID reserved
 )
 {
+#if defined(_M_IX86)
+    if (dwReason == DLL_PROCESS_ATTACH || dwReason == DLL_THREAD_ATTACH)
+        NtextInitWowTebOffset();
+#endif
+
     if (dwReason == DLL_PROCESS_ATTACH)
     {
 		RtlInitializeCriticalSection(&time_tz_section);
