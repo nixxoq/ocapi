@@ -263,8 +263,14 @@ KernelexHookLoadLibraryExW(VOID)
         CopyLen = 14;
     }
 #elif defined(_M_IX86)
-    if (Target[0] == 0x8B && Target[1] == 0xFF && Target[2] == 0x55 &&
-        Target[3] == 0x8B && Target[4] == 0xEC)
+    /* 8B FF 55 8B EC        mov edi, edi / push ebp / mov ebp, esp
+     * 68 xx xx xx xx        push imm32 (Win2003 kernel32: SEH frame size, then
+     *                       push scope table / call __SEH_prolog)
+     * Both are position independent.
+     */
+    if ((Target[0] == 0x8B && Target[1] == 0xFF && Target[2] == 0x55 &&
+         Target[3] == 0x8B && Target[4] == 0xEC) ||
+        (Target[0] == 0x68 && Target[5] == 0x68 && Target[10] == 0xE8))
     {
         CopyLen = 5;
     }
