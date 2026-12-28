@@ -726,6 +726,8 @@ NtOpenKeyEx(
     return NtOpenKeyToFixOffice2013Installer( retkey, access, attr);
 }
 
+BOOLEAN NTAPI NtextCancelAfdPoll(PIO_STATUS_BLOCK Request, PNTSTATUS Result);
+
 /**************************************************************************
  *           NtCancelIoFileEx   (NTDLL.@)
  */
@@ -737,8 +739,16 @@ NtCancelIoFileEx(
 	IO_STATUS_BLOCK *io_status 
 )
 {
-	/*Ignoring io parameter for now*/
-	UNREFERENCED_PARAMETER(io);
+	NTSTATUS status;
+
+	if (io != NULL && NtextCancelAfdPoll(io, &status))
+	{
+		io_status->Status = status;
+		io_status->Information = 0;
+		return status;
+	}
+
+	/* NT 5.x cannot cancel other single requests: cancel all of this thread */
 	return NtCancelIoFile(handle, io_status);
 }
 

@@ -20,6 +20,7 @@ Revision History:
 
 #include <main.h>
 
+VOID NTAPI NtextHookAfdPoll(VOID);
 VOID RtlpInitializeKeyedEvent(VOID);
 VOID RtlpCloseKeyedEvent(VOID);
 VOID NTAPI RtlpInitDeferredCriticalSection(VOID);
@@ -91,6 +92,7 @@ LdrInitialize(
 		//RtlpInitSRWLock(NtCurrentTeb()->ProcessEnvironmentBlock);
 		RtlpInitConditionVariable(NtCurrentTeb()->ProcessEnvironmentBlock);
 		InitializeGlobalKeyedEventHandle();
+		NtextHookAfdPoll();
 		if (NtCurrentTeb()->ProcessEnvironmentBlock->NumberOfProcessors == 1)
 		{
 			IsUniprocessorMachine = TRUE;
