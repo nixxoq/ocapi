@@ -79,6 +79,9 @@ list(APPEND SOURCE
     #xtea.c
     )
 
+# For schannel_wrapper
+add_library(mbedtls_static STATIC ${SOURCE})
+
 add_library(mbedtls MODULE
     ${SOURCE}
     mbedtls.rc
