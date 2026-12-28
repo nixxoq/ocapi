@@ -75,6 +75,8 @@ typedef struct
     mbedtls_entropy_context  entropy;
     mbedtls_ctr_drbg_context ctr_drbg;
     struct schan_transport  *transport;
+    char                    *alpn_names;     /* zero terminated names, one after another */
+    const char             **alpn_protocols; /* NULL terminated, points into alpn_names */
 } MBEDTLS_SESSION, *PMBEDTLS_SESSION;
 
 /* custom `net_recv` callback adapter, mbedTLS uses it in mbedtls_ssl_read for
@@ -188,6 +190,7 @@ static void schan_imp_debug(void *ctx, int level, const char *file, int line, co
 BOOL schan_imp_create_session(schan_imp_session *session, schan_credentials *cred)
 {
     MBEDTLS_SESSION *s = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(MBEDTLS_SESSION));
+    int min_version, max_version;
 
     WARN("MBEDTLS schan_imp_create_session: %p %p %p\n", session, *session, cred);
 
@@ -202,7 +205,15 @@ BOOL schan_imp_create_session(schan_imp_session *session, schan_credentials *cre
 
     TRACE("MBEDTLS init random - change static entropy private data\n");
     mbedtls_ctr_drbg_init(&s->ctr_drbg);
-    mbedtls_ctr_drbg_seed(&s->ctr_drbg, mbedtls_entropy_func, &s->entropy, NULL, 0);
+    if (mbedtls_ctr_drbg_seed(&s->ctr_drbg, mbedtls_entropy_func, &s->entropy, NULL, 0) != 0)
+    {
+        ERR("No entropy for the random number generator\n");
+        mbedtls_ctr_drbg_free(&s->ctr_drbg);
+        mbedtls_entropy_free(&s->entropy);
+        HeapFree(GetProcessHeap(), 0, s);
+        *session = NULL;
+        return FALSE;
+    }
 
     WARN("MBEDTLS init ssl\n");
     mbedtls_ssl_init(&s->ssl);
@@ -228,8 +239,28 @@ BOOL schan_imp_create_session(schan_imp_session *session, schan_credentials *cre
     TRACE("MBEDTLS set dbg\n");
     mbedtls_ssl_conf_dbg(&s->conf, schan_imp_debug, stdout);
 
+    if (cred->credential_use & SECPKG_CRED_OUTBOUND)
+    {
+        if (cred->enabled_protocols & SP_PROT_TLS1_0_CLIENT)      min_version = MBEDTLS_SSL_MINOR_VERSION_1;
+        else if (cred->enabled_protocols & SP_PROT_TLS1_1_CLIENT) min_version = MBEDTLS_SSL_MINOR_VERSION_2;
+        else                                                      min_version = MBEDTLS_SSL_MINOR_VERSION_3;
+
+        if (cred->enabled_protocols & SP_PROT_TLS1_2_CLIENT)      max_version = MBEDTLS_SSL_MINOR_VERSION_3;
+        else if (cred->enabled_protocols & SP_PROT_TLS1_1_CLIENT) max_version = MBEDTLS_SSL_MINOR_VERSION_2;
+        else                                                      max_version = MBEDTLS_SSL_MINOR_VERSION_1;
+
+        mbedtls_ssl_conf_min_version(&s->conf, MBEDTLS_SSL_MAJOR_VERSION_3, min_version);
+        mbedtls_ssl_conf_max_version(&s->conf, MBEDTLS_SSL_MAJOR_VERSION_3, max_version);
+    }
+
     TRACE("MBEDTLS setup\n");
-    mbedtls_ssl_setup(&s->ssl, &s->conf);
+    if (mbedtls_ssl_setup(&s->ssl, &s->conf) != 0)
+    {
+        ERR("mbedtls_ssl_setup failed\n");
+        schan_imp_dispose_session(*session);
+        *session = NULL;
+        return FALSE;
+    }
 
     TRACE("MBEDTLS schan_imp_create_session END!\n");
     return TRUE;
@@ -247,6 +278,8 @@ void schan_imp_dispose_session(schan_imp_session session)
     mbedtls_ctr_drbg_free(&s->ctr_drbg);
     mbedtls_entropy_free(&s->entropy);
     mbedtls_ssl_config_free(&s->conf);
+    HeapFree(GetProcessHeap(), 0, (void *)s->alpn_protocols);
+    HeapFree(GetProcessHeap(), 0, s->alpn_names);
 
     /* safely overwrite the freed context with zeroes */
     HeapFree(GetProcessHeap(), HEAP_ZERO_MEMORY, s);
@@ -275,6 +308,51 @@ void schan_imp_set_session_target(schan_imp_session session, const char *target)
     mbedtls_ssl_set_hostname(&s->ssl, target);
 }
 
+/* list is the ALPN wire format: a length byte before each name */
+BOOL schan_imp_set_application_protocols(schan_imp_session session, const unsigned char *list, SIZE_T size)
+{
+    MBEDTLS_SESSION *s = (MBEDTLS_SESSION *)session;
+    SIZE_T i, count = 0;
+
+    for (i = 0; i < size; i += list[i] + 1)
+    {
+        if (!list[i] || i + list[i] >= size) return FALSE;
+        count++;
+    }
+    if (!count) return FALSE;
+
+    s->alpn_names = HeapAlloc(GetProcessHeap(), 0, size);
+    s->alpn_protocols = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (count + 1) * sizeof(*s->alpn_protocols));
+    if (!s->alpn_names || !s->alpn_protocols) return FALSE;
+
+    /* the names move over their length bytes, which makes room for the terminators */
+    for (i = 0, count = 0; i < size; i += list[i] + 1, count++)
+    {
+        memcpy(s->alpn_names + i, list + i + 1, list[i]);
+        s->alpn_names[i + list[i]] = 0;
+        s->alpn_protocols[count] = s->alpn_names + i;
+    }
+
+    return mbedtls_ssl_conf_alpn_protocols(&s->conf, s->alpn_protocols) == 0;
+}
+
+const char *schan_imp_get_application_protocol(schan_imp_session session)
+{
+    MBEDTLS_SESSION *s = (MBEDTLS_SESSION *)session;
+
+    return mbedtls_ssl_get_alpn_protocol(&s->ssl);
+}
+
+SECURITY_STATUS schan_imp_shutdown(schan_imp_session session)
+{
+    MBEDTLS_SESSION *s = (MBEDTLS_SESSION *)session;
+    int err = mbedtls_ssl_close_notify(&s->ssl);
+
+    TRACE("MBEDTLS schan_imp_shutdown: %p err: %#x\n", session, err);
+
+    return err ? SEC_E_INTERNAL_ERROR : SEC_E_OK;
+}
+
 SECURITY_STATUS schan_imp_handshake(schan_imp_session session)
 {
     MBEDTLS_SESSION *s = (MBEDTLS_SESSION *)session;
@@ -296,7 +374,18 @@ SECURITY_STATUS schan_imp_handshake(schan_imp_session session)
     else if (err != 0)
     {
         ERR("schan_imp_handshake: Oops! mbedtls_ssl_handshake returned the following error code: -%#x...\n", -err);
-        return SEC_E_INTERNAL_ERROR;
+        switch (err)
+        {
+            case MBEDTLS_ERR_SSL_BAD_HS_PROTOCOL_VERSION:
+            case MBEDTLS_ERR_SSL_NO_CIPHER_CHOSEN:
+                return SEC_E_ALGORITHM_MISMATCH;
+            case MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE:
+                return SEC_E_ILLEGAL_MESSAGE;
+            case MBEDTLS_ERR_SSL_INVALID_MAC:
+                return SEC_E_MESSAGE_ALTERED;
+            default:
+                return SEC_E_INTERNAL_ERROR;
+        }
     }
 
     WARN("schan_imp_handshake: Handshake completed!\n");
@@ -685,8 +774,12 @@ SECURITY_STATUS schan_imp_recv(schan_imp_session session, void *buffer,
     else if (ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
     {
         *length = 0;
-        TRACE("MBEDTLS schan_imp_recv: ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY -> SEC_E_OK\n");
-        return SEC_E_OK;
+        TRACE("MBEDTLS schan_imp_recv: ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY -> SEC_I_CONTEXT_EXPIRED\n");
+        return SEC_I_CONTEXT_EXPIRED;
+    }
+    else if (ret == MBEDTLS_ERR_SSL_INVALID_MAC)
+    {
+        return SEC_E_MESSAGE_ALTERED;
     }
     else
     {

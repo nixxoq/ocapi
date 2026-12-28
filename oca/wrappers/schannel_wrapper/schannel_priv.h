@@ -63,6 +63,7 @@ typedef struct schan_credentials
     ULONG credential_use;
     void *credentials;
     DWORD enabled_protocols;
+    DWORD flags; /* SCH_CRED_* */
 } schan_credentials;
 
 struct schan_transport;
@@ -96,6 +97,10 @@ extern void schan_imp_dispose_session(schan_imp_session session) DECLSPEC_HIDDEN
 extern void schan_imp_set_session_transport(schan_imp_session session,
                                             struct schan_transport *t) DECLSPEC_HIDDEN;
 extern void schan_imp_set_session_target(schan_imp_session session, const char *target) DECLSPEC_HIDDEN;
+extern BOOL schan_imp_set_application_protocols(schan_imp_session session, const unsigned char *list,
+                                               SIZE_T size) DECLSPEC_HIDDEN;
+extern const char *schan_imp_get_application_protocol(schan_imp_session session) DECLSPEC_HIDDEN;
+extern SECURITY_STATUS schan_imp_shutdown(schan_imp_session session) DECLSPEC_HIDDEN;
 extern SECURITY_STATUS schan_imp_handshake(schan_imp_session session) DECLSPEC_HIDDEN;
 extern unsigned int schan_imp_get_session_cipher_block_size(schan_imp_session session) DECLSPEC_HIDDEN;
 extern unsigned int schan_imp_get_max_message_size(schan_imp_session session) DECLSPEC_HIDDEN;
@@ -122,6 +127,7 @@ SECURITY_STATUS WINAPI schan_EnumerateSecurityPackagesA(PULONG pcPackages,
  PSecPkgInfoA *ppPackageInfo);
 SECURITY_STATUS WINAPI schan_EnumerateSecurityPackagesW(PULONG pcPackages,
  PSecPkgInfoW *ppPackageInfo);
+SECURITY_STATUS WINAPI schan_ApplyControlToken(PCtxtHandle context_handle, PSecBufferDesc input);
 extern SecurityFunctionTableA schanTableA;
 extern SecurityFunctionTableW schanTableW;
 

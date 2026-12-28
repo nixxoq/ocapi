@@ -24,7 +24,8 @@ add_library(schannel_wrapper MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/schannel_wrapper.def)
 
 set_module_type(schannel_wrapper win32dll)
-target_link_libraries(schannel_wrapper wine)
-add_importlibs(schannel_wrapper mbedtls crypt32 secur32 advapi32 msvcrt kernel32 ntdll)
+# Static, because applications bring their own incompatible mbedtls.dll
+target_link_libraries(schannel_wrapper wine mbedtls_static)
+add_importlibs(schannel_wrapper crypt32 secur32 advapi32 msvcrt kernel32 ntdll)
 add_pch(schannel_wrapper precomp.h SOURCE)
 add_cd_file(TARGET schannel_wrapper DESTINATION reactos/system32 FOR all)

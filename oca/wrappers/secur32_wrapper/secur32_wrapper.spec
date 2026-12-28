@@ -1,37 +1,37 @@
 @ stdcall AcceptSecurityContext(ptr ptr ptr long long ptr ptr ptr ptr)
-@ stdcall AcquireCredentialsHandleA(str str long ptr ptr ptr ptr ptr ptr)
-@ stdcall AcquireCredentialsHandleW(wstr wstr long ptr ptr ptr ptr ptr ptr)
-@ stdcall AddCredentialsA(ptr str str long ptr ptr ptr ptr)
-@ stdcall AddCredentialsW(ptr wstr wstr long ptr ptr ptr ptr)
+@ stdcall AcquireCredentialsHandleA(str str long ptr ptr ptr ptr ptr ptr) tls_AcquireCredentialsHandleA
+@ stdcall AcquireCredentialsHandleW(wstr wstr long ptr ptr ptr ptr ptr ptr) tls_AcquireCredentialsHandleW
+@ stdcall AddCredentialsA(ptr str str long ptr ptr ptr ptr) tls_AddCredentialsA
+@ stdcall AddCredentialsW(ptr wstr wstr long ptr ptr ptr ptr) tls_AddCredentialsW
 @ stdcall AddSecurityPackageA(str ptr)
 @ stdcall AddSecurityPackageW(wstr ptr)
 ;@ stdcall ApplyControlTokenA(ptr ptr)
-@ stdcall ApplyControlToken(ptr ptr)
-@ stdcall CompleteAuthToken(ptr ptr)
+@ stdcall ApplyControlToken(ptr ptr) tls_ApplyControlToken
+@ stdcall CompleteAuthToken(ptr ptr) tls_CompleteAuthToken
 @ stdcall CredMarshalTargetInfo(ptr ptr ptr)
 @ stdcall CredUnmarshalTargetInfo(long long long long)
-@ stdcall DecryptMessage(ptr ptr long ptr)
-@ stdcall DeleteSecurityContext(ptr)
+@ stdcall DecryptMessage(ptr ptr long ptr) tls_DecryptMessage
+@ stdcall DeleteSecurityContext(ptr) tls_DeleteSecurityContext
 @ stdcall DeleteSecurityPackageA(str)
 @ stdcall DeleteSecurityPackageW(wstr)
-@ stdcall EncryptMessage(ptr long ptr long)
+@ stdcall EncryptMessage(ptr long ptr long) tls_EncryptMessage
 @ stdcall EnumerateSecurityPackagesA(ptr ptr)
 @ stdcall EnumerateSecurityPackagesW(ptr ptr)
-@ stdcall ExportSecurityContext(ptr long ptr ptr)
+@ stdcall ExportSecurityContext(ptr long ptr ptr) tls_ExportSecurityContext
 @ stdcall FreeContextBuffer(ptr)
-@ stdcall FreeCredentialsHandle(ptr)
+@ stdcall FreeCredentialsHandle(ptr) tls_FreeCredentialsHandle
 @ stdcall GetComputerObjectNameA(long ptr ptr)
 @ stdcall GetComputerObjectNameW(long ptr ptr)
 @ stdcall GetSecurityUserInfo(ptr long ptr)
 @ stdcall GetUserNameExA(long ptr ptr)
 @ stdcall GetUserNameExW(long ptr ptr)
-@ stdcall ImpersonateSecurityContext(ptr)
+@ stdcall ImpersonateSecurityContext(ptr) tls_ImpersonateSecurityContext
 @ stdcall ImportSecurityContextA(str ptr ptr ptr)
 @ stdcall ImportSecurityContextW(wstr ptr ptr ptr)
-@ stdcall InitSecurityInterfaceA()
-@ stdcall InitSecurityInterfaceW()
-@ stdcall InitializeSecurityContextA(ptr ptr str long long long ptr long ptr ptr ptr ptr)
-@ stdcall InitializeSecurityContextW(ptr ptr wstr long long long ptr long ptr ptr ptr ptr)
+@ stdcall InitSecurityInterfaceA() tls_InitSecurityInterfaceA
+@ stdcall InitSecurityInterfaceW() tls_InitSecurityInterfaceW
+@ stdcall InitializeSecurityContextA(ptr ptr str long long long ptr long ptr ptr ptr ptr) tls_InitializeSecurityContextA
+@ stdcall InitializeSecurityContextW(ptr ptr wstr long long long ptr long ptr ptr ptr ptr) tls_InitializeSecurityContextW
 @ stdcall LsaCallAuthenticationPackage(long long ptr long ptr ptr ptr)
 @ stdcall LsaConnectUntrusted(long)
 @ stdcall LsaDeregisterLogonProcess(long)
@@ -43,15 +43,15 @@
 @ stdcall LsaRegisterLogonProcess(ptr ptr ptr)
 @ stdcall LsaRegisterPolicyChangeNotification(long ptr)
 @ stdcall LsaUnregisterPolicyChangeNotification(long ptr)
-@ stdcall MakeSignature(ptr long ptr long)
-@ stdcall QueryContextAttributesA(ptr long ptr)
-@ stdcall QueryContextAttributesW(ptr long ptr)
-@ stdcall QueryCredentialsAttributesA(ptr long ptr)
-@ stdcall QueryCredentialsAttributesW(ptr long ptr)
-@ stdcall QuerySecurityContextToken(ptr ptr)
+@ stdcall MakeSignature(ptr long ptr long) tls_MakeSignature
+@ stdcall QueryContextAttributesA(ptr long ptr) tls_QueryContextAttributesA
+@ stdcall QueryContextAttributesW(ptr long ptr) tls_QueryContextAttributesW
+@ stdcall QueryCredentialsAttributesA(ptr long ptr) tls_QueryCredentialsAttributesA
+@ stdcall QueryCredentialsAttributesW(ptr long ptr) tls_QueryCredentialsAttributesW
+@ stdcall QuerySecurityContextToken(ptr ptr) tls_QuerySecurityContextToken
 @ stdcall QuerySecurityPackageInfoA(str ptr)
 @ stdcall QuerySecurityPackageInfoW(wstr ptr)
-@ stdcall RevertSecurityContext(ptr)
+@ stdcall RevertSecurityContext(ptr) tls_RevertSecurityContext
 @ stdcall SaslAcceptSecurityContext(ptr ptr ptr long long ptr ptr long ptr)
 @ stdcall SaslEnumerateProfilesA(str ptr)
 @ stdcall SaslEnumerateProfilesW(wstr ptr)
@@ -63,7 +63,7 @@
 @ stdcall SaslInitializeSecurityContextA(ptr ptr str long long long ptr long ptr ptr long ptr)
 @ stdcall SaslInitializeSecurityContextW(ptr ptr wstr long long long ptr long ptr ptr long ptr)
 @ stdcall SaslSetContextOption(ptr long ptr long long) securbase.SaslSetContextOption
-@ stdcall SealMessage(ptr long ptr long) EncryptMessage
+@ stdcall SealMessage(ptr long ptr long) tls_EncryptMessage
 @ stdcall SecCacheSspiPackages()
 @ stdcall SecDeleteUserModeContext(ptr)
 @ stdcall SecInitUserModeContext(ptr ptr)
@@ -71,14 +71,14 @@
 @ stdcall SecpSetIPAddress(ptr long) ;securnew.SecpSetIPAddress
 @ stdcall SecpTranslateName(ptr wstr long long long long)
 @ stdcall SecpTranslateNameEx(ptr wstr long long long long)
-@ stdcall SetContextAttributesA(ptr long ptr long)
-@ stdcall SetContextAttributesW(ptr long ptr long)
+@ stdcall SetContextAttributesA(ptr long ptr long) tls_SetContextAttributesA
+@ stdcall SetContextAttributesW(ptr long ptr long) tls_SetContextAttributesW
 @ stdcall SetCredentialsAttributesA(ptr long ptr long) securbase.SetCredentialsAttributesA
 @ stdcall SetCredentialsAttributesW(ptr long ptr long) securbase.SetCredentialsAttributesW
 @ stdcall TranslateNameA(str long long ptr ptr)
 @ stdcall TranslateNameW(wstr long long ptr ptr)
-@ stdcall UnsealMessage(ptr ptr long ptr) DecryptMessage
-@ stdcall VerifySignature(ptr ptr long ptr)
+@ stdcall UnsealMessage(ptr ptr long ptr) tls_DecryptMessage
+@ stdcall VerifySignature(ptr ptr long ptr) tls_VerifySignature
 
 #from Vista
 @ stdcall ChangeAccountPasswordA(wstr wstr wstr wstr wstr long long ptr) sspicli.ChangeAccountPasswordA

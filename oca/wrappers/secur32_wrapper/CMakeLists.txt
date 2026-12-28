@@ -5,6 +5,7 @@ spec2def(secur32_wrapper.dll secur32_wrapper.spec)
 
 list(APPEND SOURCE
     main.c
+    tls.c
     version.rc
     ${CMAKE_CURRENT_BINARY_DIR}/secur32_wrapper_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/secur32_wrapper.def)
