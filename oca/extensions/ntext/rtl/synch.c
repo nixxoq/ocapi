@@ -138,6 +138,16 @@ static LARGE_INTEGER* __fastcall NtFormatTimeOut(LARGE_INTEGER* Timeout, DWORD d
     return Timeout;
 }
 
+// NtReleaseKeyedEvent blocks until the waiter arrives. During process shutdown the waiters
+// are already terminated, so waking one from DLL_PROCESS_DETACH would never return.
+static NTSTATUS RtlpReleaseWaiter(PVOID Key)
+{
+	if (RtlDllShutdownInProgress())
+		return STATUS_SUCCESS;
+
+	return NtReleaseKeyedEvent(GlobalKeyedEventHandle, Key, FALSE, NULL);
+}
+
 static NTSTATUS NTAPI SecondWaitWorkaroundNtWaitForKeyedEvent(
     IN HANDLE               KeyedEventHandle,
     IN YY_CV_WAIT_BLOCK*              Key,
@@ -174,6 +184,8 @@ static NTSTATUS NTAPI SecondWaitWorkaroundNtReleaseKeyedEvent(
 )
 {
    InterlockedExchange((volatile long*)&Key->uWakeupThreadId, HandleToUlong(NtCurrentTeb()->ClientId.UniqueThread));
+   if (RtlDllShutdownInProgress())
+       return STATUS_SUCCESS;
    return NtReleaseKeyedEvent(KeyedEventHandle, Key, Alertable, Timeout);
 }
 
@@ -219,7 +231,7 @@ static void RtlpWaitOnAddressWakeEntireList(ADDRESS_WAIT_BLOCK* pBlock)
 
 		if (InterlockedExchange((volatile long *)&pBlock->flag, 2) == 0)
 		{
-			NtReleaseKeyedEvent(GlobalKeyedEventHandle, pBlock, 0, 0);
+			RtlpReleaseWaiter(pBlock);
 		}
 
 		pBlock = Tmp;
@@ -659,7 +671,7 @@ RtlRunOnceComplete(
             while (val)
             {
                 ULONG_PTR next = *(ULONG_PTR *)val;
-                NtReleaseKeyedEvent( GlobalKeyedEventHandle, (void *)val, FALSE, NULL );
+                RtlpReleaseWaiter((void *)val);
                 val = next;
             }
             return STATUS_SUCCESS;
@@ -1819,7 +1831,7 @@ static VOID NTAPI RtlpSrwWake(PRTL_SRWLOCK SRWLock, SRW_STATE OldStatus)
         SRW_WAIT_NODE* next = first->next;
         if (InterlockedBitTestAndReset((PLONG)&first->flags, NODE_SPIN_BIT) == 0)
         {
-            NtReleaseKeyedEvent(GlobalKeyedEventHandle, first, FALSE, NULL);
+            RtlpReleaseWaiter(first);
         }
         first = next;
     } while (first != NULL);
