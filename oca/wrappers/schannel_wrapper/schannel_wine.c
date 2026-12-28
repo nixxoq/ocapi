@@ -46,7 +46,73 @@ struct schan_context
     schan_imp_session session;
     ULONG req_ctx_attr;
     const CERT_CONTEXT *cert;
+    WCHAR *target;     /* server name for the certificate check, may be NULL */
+    DWORD cred_flags;
+    BOOL connected;
+    BOOL shutdown;     /* SCHANNEL_SHUTDOWN was applied */
 };
+
+/* Windows 10 definitions that our headers lack */
+#ifndef SCH_CREDENTIALS_VERSION
+#define SCH_CREDENTIALS_VERSION 5
+
+typedef struct _TLS_PARAMETERS
+{
+    DWORD cAlpnIds;
+    void *rgstrAlpnIds;
+    DWORD grbitDisabledProtocols;
+    DWORD cDisabledCrypto;
+    void *pDisabledCrypto;
+    DWORD dwFlags;
+} TLS_PARAMETERS;
+
+typedef struct _SCH_CREDENTIALS
+{
+    DWORD dwVersion;
+    DWORD dwCredFormat;
+    DWORD cCreds;
+    PCCERT_CONTEXT *paCred;
+    HCERTSTORE hRootStore;
+    DWORD cMappers;
+    struct _HMAPPER **aphMappers;
+    DWORD dwSessionLifespan;
+    DWORD dwFlags;
+    DWORD cTlsParameters;
+    TLS_PARAMETERS *pTlsParameters;
+} SCH_CREDENTIALS;
+#endif
+
+#ifndef SECBUFFER_APPLICATION_PROTOCOLS
+#define SECBUFFER_APPLICATION_PROTOCOLS 18
+#define SECPKG_ATTR_APPLICATION_PROTOCOL 35
+
+typedef struct _SecPkgContext_ApplicationProtocol
+{
+    DWORD ProtoNegoStatus;
+    DWORD ProtoNegoExt;
+    BYTE ProtocolIdSize;
+    BYTE ProtocolId[255];
+} SecPkgContext_ApplicationProtocol;
+#endif
+
+#define PROTO_NEGO_STATUS_NONE    0
+#define PROTO_NEGO_STATUS_SUCCESS 1
+#define PROTO_NEGO_EXT_ALPN       2
+
+/* The attributes an application may ask for and that every TLS connection has */
+#define SCHAN_SUPPORTED_ATTRIBUTES \
+    (ISC_RET_REPLAY_DETECT | ISC_RET_SEQUENCE_DETECT | ISC_RET_CONFIDENTIALITY | ISC_RET_INTEGRITY | \
+     ISC_RET_EXTENDED_ERROR | ISC_RET_STREAM | ISC_RET_MANUAL_CRED_VALIDATION | ISC_RET_ALLOCATED_MEMORY)
+
+/* Protects the handle table */
+static CRITICAL_SECTION schan_cs;
+static CRITICAL_SECTION_DEBUG schan_cs_debug =
+{
+    0, 0, &schan_cs,
+    { &schan_cs_debug.ProcessLocksList, &schan_cs_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": schan_cs") }
+};
+static CRITICAL_SECTION schan_cs = { &schan_cs_debug, -1, 0, 0, 0, 0 };
 
 static struct schan_handle *schan_handle_table;
 static struct schan_handle *schan_free_handles;
@@ -59,7 +125,7 @@ static DWORD config_enabled_protocols;
 /* Protocols disabled by default. They are enabled for using, but disabled when caller asks for default settings. */
 static DWORD config_default_disabled_protocols;
 
-static ULONG_PTR schan_alloc_handle(void *object, enum schan_handle_type type)
+static ULONG_PTR alloc_handle_locked(void *object, enum schan_handle_type type)
 {
     struct schan_handle *handle;
 
@@ -100,7 +166,7 @@ static ULONG_PTR schan_alloc_handle(void *object, enum schan_handle_type type)
     return handle - schan_handle_table;
 }
 
-static void *schan_free_handle(ULONG_PTR handle_idx, enum schan_handle_type type)
+static void *free_handle_locked(ULONG_PTR handle_idx, enum schan_handle_type type)
 {
     struct schan_handle *handle;
     void *object;
@@ -122,7 +188,7 @@ static void *schan_free_handle(ULONG_PTR handle_idx, enum schan_handle_type type
     return object;
 }
 
-static void *schan_get_object(ULONG_PTR handle_idx, enum schan_handle_type type)
+static void *get_object_locked(ULONG_PTR handle_idx, enum schan_handle_type type)
 {
     struct schan_handle *handle;
 
@@ -136,6 +202,36 @@ static void *schan_get_object(ULONG_PTR handle_idx, enum schan_handle_type type)
     }
 
     return handle->object;
+}
+
+static ULONG_PTR schan_alloc_handle(void *object, enum schan_handle_type type)
+{
+    ULONG_PTR ret;
+
+    EnterCriticalSection(&schan_cs);
+    ret = alloc_handle_locked(object, type);
+    LeaveCriticalSection(&schan_cs);
+    return ret;
+}
+
+static void *schan_free_handle(ULONG_PTR handle_idx, enum schan_handle_type type)
+{
+    void *ret;
+
+    EnterCriticalSection(&schan_cs);
+    ret = free_handle_locked(handle_idx, type);
+    LeaveCriticalSection(&schan_cs);
+    return ret;
+}
+
+static void *schan_get_object(ULONG_PTR handle_idx, enum schan_handle_type type)
+{
+    void *ret;
+
+    EnterCriticalSection(&schan_cs);
+    ret = get_object_locked(handle_idx, type);
+    LeaveCriticalSection(&schan_cs);
+    return ret;
 }
 
 static void read_config(void)
@@ -381,26 +477,42 @@ static SECURITY_STATUS schan_AcquireClientCredentials(const SCHANNEL_CRED *schan
  PCredHandle phCredential, PTimeStamp ptsExpiry)
 {
     struct schan_credentials *creds;
-    unsigned enabled_protocols;
+    unsigned enabled_protocols, requested_protocols = 0, disabled_protocols = 0;
+    DWORD flags = 0;
     ULONG_PTR handle;
     SECURITY_STATUS st = SEC_E_OK;
 
     TRACE("schanCred %p, phCredential %p, ptsExpiry %p\n", schanCred, phCredential, ptsExpiry);
 
-    if (schanCred)
+    if (schanCred && schanCred->dwVersion == SCH_CREDENTIALS_VERSION)
     {
+        const SCH_CREDENTIALS *cred5 = (const SCH_CREDENTIALS *)schanCred;
+
+        if (cred5->cCreds) return SEC_E_UNSUPPORTED_FUNCTION;
+        if (cred5->cTlsParameters && cred5->pTlsParameters)
+            disabled_protocols = cred5->pTlsParameters[0].grbitDisabledProtocols;
+        flags = cred5->dwFlags;
+    }
+    else if (schanCred)
+    {
+        /* Client certificates are not implemented, do not ignore them silently */
+        if (schanCred->cCreds) return SEC_E_UNSUPPORTED_FUNCTION;
+
         st = schan_CheckCreds(schanCred);
         if (st != SEC_E_OK && st != SEC_E_NO_CREDENTIALS)
             return st;
 
         st = SEC_E_OK;
+        requested_protocols = schanCred->grbitEnabledProtocols;
+        flags = schanCred->dwFlags;
     }
 
     read_config();
-    if(schanCred && schanCred->grbitEnabledProtocols)
-        enabled_protocols = schanCred->grbitEnabledProtocols & config_enabled_protocols;
+    if (requested_protocols)
+        enabled_protocols = requested_protocols & config_enabled_protocols;
     else
         enabled_protocols = config_enabled_protocols & ~config_default_disabled_protocols;
+    enabled_protocols &= ~disabled_protocols;
     if(!enabled_protocols) {
         ERR("Could not find matching protocol\n");
         return SEC_E_NO_AUTHENTICATING_AUTHORITY;
@@ -423,6 +535,7 @@ static SECURITY_STATUS schan_AcquireClientCredentials(const SCHANNEL_CRED *schan
     }
 
     creds->enabled_protocols = enabled_protocols;
+    creds->flags = flags;
     phCredential->dwLower = handle;
     phCredential->dwUpper = 0;
 
@@ -764,6 +877,118 @@ static void dump_buffer_desc(SecBufferDesc *desc)
     }
 }
 
+SECURITY_STATUS SEC_ENTRY schan_DeleteSecurityContext(PCtxtHandle context_handle);
+static SECURITY_STATUS SEC_ENTRY schan_QueryContextAttributesW(
+        PCtxtHandle context_handle, ULONG attribute, PVOID buffer);
+
+/* TLS names servers only by host name, not by address */
+static BOOL schan_is_ip_address(const WCHAR *name)
+{
+    if (strchrW(name, ':')) return TRUE;
+    for (; *name; name++)
+        if (*name != '.' && (*name < '0' || *name > '9')) return FALSE;
+    return TRUE;
+}
+
+/* Offer the ALPN protocols from the SEC_APPLICATION_PROTOCOLS input buffer:
+ * ULONG size, then lists of { ULONG extension; USHORT size; BYTE names[size] } */
+static SECURITY_STATUS schan_set_application_protocols(struct schan_context *ctx, const SecBuffer *buffer)
+{
+    const BYTE *data = buffer->pvBuffer, *end;
+    ULONG size, extension;
+    USHORT list_size;
+
+    if (!data || buffer->cbBuffer < sizeof(ULONG)) return SEC_E_INVALID_TOKEN;
+    memcpy(&size, data, sizeof(size));
+    if (size > buffer->cbBuffer - sizeof(ULONG)) return SEC_E_INVALID_TOKEN;
+    data += sizeof(ULONG);
+    end = data + size;
+
+    while ((SIZE_T)(end - data) >= sizeof(ULONG) + sizeof(USHORT))
+    {
+        memcpy(&extension, data, sizeof(extension));
+        memcpy(&list_size, data + sizeof(ULONG), sizeof(list_size));
+        data += sizeof(ULONG) + sizeof(USHORT);
+        if (list_size > end - data) return SEC_E_INVALID_TOKEN;
+
+        if (extension == PROTO_NEGO_EXT_ALPN)
+            return schan_imp_set_application_protocols(ctx->session, data, list_size) ? SEC_E_OK : SEC_E_INVALID_TOKEN;
+        data += list_size;
+    }
+
+    return SEC_E_OK;
+}
+
+/* Windows checks the server certificate itself unless the application asked to do it */
+static SECURITY_STATUS schan_verify_server(PCtxtHandle context_handle, struct schan_context *ctx)
+{
+    static char server_auth[] = szOID_PKIX_KP_SERVER_AUTH;
+    LPSTR usage = server_auth;
+    CERT_CHAIN_PARA chain_para;
+    CERT_CHAIN_POLICY_PARA policy_para;
+    CERT_CHAIN_POLICY_STATUS policy_status;
+    HTTPSPolicyCallbackData https;
+    PCCERT_CHAIN_CONTEXT chain;
+    PCCERT_CONTEXT cert;
+    SECURITY_STATUS status;
+    DWORD flags = 0;
+    BOOL ret;
+
+    if ((ctx->cred_flags & SCH_CRED_MANUAL_CRED_VALIDATION) || (ctx->req_ctx_attr & ISC_REQ_MANUAL_CRED_VALIDATION))
+        return SEC_E_OK;
+
+    status = schan_QueryContextAttributesW(context_handle, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &cert);
+    if (status != SEC_E_OK) return status;
+
+    if (ctx->cred_flags & SCH_CRED_REVOCATION_CHECK_CHAIN_END_CERT)
+        flags |= CERT_CHAIN_REVOCATION_CHECK_END_CERT;
+    if (ctx->cred_flags & SCH_CRED_REVOCATION_CHECK_CHAIN)
+        flags |= CERT_CHAIN_REVOCATION_CHECK_CHAIN;
+    if (ctx->cred_flags & SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT)
+        flags |= CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
+
+    memset(&chain_para, 0, sizeof(chain_para));
+    chain_para.cbSize = sizeof(chain_para);
+    chain_para.RequestedUsage.dwType = USAGE_MATCH_TYPE_OR;
+    chain_para.RequestedUsage.Usage.cUsageIdentifier = 1;
+    chain_para.RequestedUsage.Usage.rgpszUsageIdentifier = &usage;
+
+    ret = CertGetCertificateChain(NULL, cert, NULL, cert->hCertStore, &chain_para, flags, NULL, &chain);
+    CertFreeCertificateContext(cert);
+    if (!ret) return SEC_E_CERT_UNKNOWN;
+
+    memset(&https, 0, sizeof(https));
+    https.cbStruct = sizeof(https);
+    https.dwAuthType = AUTHTYPE_SERVER;
+    https.pwszServerName = ctx->target;
+    if (!ctx->target || (ctx->cred_flags & SCH_CRED_NO_SERVERNAME_CHECK))
+        https.fdwChecks = 0x00001000; /* SECURITY_FLAG_IGNORE_CERT_CN_INVALID */
+
+    memset(&policy_para, 0, sizeof(policy_para));
+    policy_para.cbSize = sizeof(policy_para);
+    policy_para.pvExtraPolicyPara = &https;
+    if (ctx->cred_flags & (SCH_CRED_IGNORE_NO_REVOCATION_CHECK | SCH_CRED_IGNORE_REVOCATION_OFFLINE))
+        policy_para.dwFlags = CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS;
+
+    memset(&policy_status, 0, sizeof(policy_status));
+    policy_status.cbSize = sizeof(policy_status);
+
+    ret = CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy_para, &policy_status);
+    CertFreeCertificateChain(chain);
+    if (!ret) return SEC_E_CERT_UNKNOWN;
+
+    switch (policy_status.dwError)
+    {
+        case 0:                     return SEC_E_OK;
+        case CERT_E_UNTRUSTEDROOT:
+        case CERT_E_CHAINING:       return SEC_E_UNTRUSTED_ROOT;
+        case CERT_E_EXPIRED:        return SEC_E_CERT_EXPIRED;
+        case CERT_E_CN_NO_MATCH:    return SEC_E_WRONG_PRINCIPAL;
+        case CERT_E_WRONG_USAGE:    return SEC_E_CERT_WRONG_USAGE;
+        default:                    return policy_status.dwError;
+    }
+}
+
 /***********************************************************************
  *              InitializeSecurityContextW
  */
@@ -778,7 +1003,9 @@ SECURITY_STATUS SEC_ENTRY schan_InitializeSecurityContextW(
     struct schan_credentials *cred;
     struct schan_transport transport;
     SIZE_T expected_size = ~0UL;
+    CtxtHandle context;
     SECURITY_STATUS ret;
+    int idx;
 
     TRACE("%p %p %s 0x%08x %d %d %p %d %p %p %p %p\n", phCredential, phContext,
      debugstr_w(pszTargetName), fContextReq, Reserved1, TargetDataRep, pInput,
@@ -802,10 +1029,10 @@ SECURITY_STATUS SEC_ENTRY schan_InitializeSecurityContextW(
             return SEC_E_INVALID_HANDLE;
         }
 
-        ctx = HeapAlloc(GetProcessHeap(), 0, sizeof(*ctx));
+        ctx = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*ctx));
         if (!ctx) return SEC_E_INSUFFICIENT_MEMORY;
 
-        ctx->cert = NULL;
+        ctx->cred_flags = cred->flags;
         handle = schan_alloc_handle(ctx, SCHAN_HANDLE_CTX);
         if (handle == SCHAN_INVALID_HANDLE)
         {
@@ -825,22 +1052,60 @@ SECURITY_STATUS SEC_ENTRY schan_InitializeSecurityContextW(
             UINT len = WideCharToMultiByte( CP_UNIXCP, 0, pszTargetName, -1, NULL, 0, NULL, NULL );
             char *target = HeapAlloc( GetProcessHeap(), 0, len );
 
-            if (target)
+            ctx->target = HeapAlloc( GetProcessHeap(), 0, (strlenW( pszTargetName ) + 1) * sizeof(WCHAR) );
+            if (!target || !ctx->target)
             {
-                WideCharToMultiByte( CP_UNIXCP, 0, pszTargetName, -1, target, len, NULL, NULL );
-                schan_imp_set_session_target( ctx->session, target );
+                /* the certificate check depends on the name */
                 HeapFree( GetProcessHeap(), 0, target );
+                context.dwLower = handle;
+                schan_DeleteSecurityContext( &context );
+                return SEC_E_INSUFFICIENT_MEMORY;
+            }
+
+            strcpyW( ctx->target, pszTargetName );
+            WideCharToMultiByte( CP_UNIXCP, 0, pszTargetName, -1, target, len, NULL, NULL );
+            if (!schan_is_ip_address( pszTargetName ))
+                schan_imp_set_session_target( ctx->session, target );
+            HeapFree( GetProcessHeap(), 0, target );
+        }
+
+        if (pInput && (idx = schan_find_sec_buffer_idx(pInput, 0, SECBUFFER_APPLICATION_PROTOCOLS)) != -1)
+        {
+            ret = schan_set_application_protocols(ctx, &pInput->pBuffers[idx]);
+            if (ret != SEC_E_OK)
+            {
+                context.dwLower = handle;
+                schan_DeleteSecurityContext(&context);
+                return ret;
             }
         }
-        phNewContext->dwLower = handle;
-        phNewContext->dwUpper = 0;
+
+        context.dwLower = handle;
+        context.dwUpper = 0;
+        *phNewContext = context;
     }
     else
     {
         SIZE_T record_size = 0;
         unsigned char *ptr;
         SecBuffer *buffer;
-        int idx;
+
+        context = *phContext;
+        ctx = schan_get_object(context.dwLower, SCHAN_HANDLE_CTX);
+        if (!ctx) return SEC_E_INVALID_HANDLE;
+        if (phNewContext) *phNewContext = context;
+
+        if (ctx->shutdown || ctx->connected)
+        {
+            /* The close_notify alert, or nothing to say after the handshake */
+            ctx->req_ctx_attr = fContextReq;
+            transport.ctx = ctx;
+            init_schan_buffers(&transport.in, NULL, NULL);
+            init_schan_buffers(&transport.out, pOutput, schan_init_sec_ctx_get_next_output_buffer);
+            schan_imp_set_session_transport(ctx->session, &transport);
+            ret = ctx->shutdown ? schan_imp_shutdown(ctx->session) : SEC_E_UNSUPPORTED_FUNCTION;
+            goto done;
+        }
 
         if (!pInput)
             return SEC_E_INCOMPLETE_MESSAGE;
@@ -872,8 +1137,6 @@ SECURITY_STATUS SEC_ENTRY schan_InitializeSecurityContextW(
         }
 
         TRACE("Using expected_size %lu.\n", expected_size);
-
-        ctx = schan_get_object(phContext->dwLower, SCHAN_HANDLE_CTX);
     }
 
     ctx->req_ctx_attr = fContextReq;
@@ -887,6 +1150,13 @@ SECURITY_STATUS SEC_ENTRY schan_InitializeSecurityContextW(
     /* Perform the TLS handshake */
     ret = schan_imp_handshake(ctx->session);
 
+    if (ret == SEC_E_OK)
+    {
+        ctx->connected = TRUE;
+        ret = schan_verify_server(&context, ctx);
+        if (ret != SEC_E_OK) WARN("Server certificate rejected: %#x\n", ret);
+    }
+
     if(transport.in.offset && transport.in.offset != pInput->pBuffers[0].cbBuffer) {
         if(pInput->cBuffers<2 || pInput->pBuffers[1].BufferType!=SECBUFFER_EMPTY)
             return SEC_E_INVALID_TOKEN;
@@ -895,16 +1165,26 @@ SECURITY_STATUS SEC_ENTRY schan_InitializeSecurityContextW(
         pInput->pBuffers[1].cbBuffer = pInput->pBuffers[0].cbBuffer-transport.in.offset;
     }
 
+done:
     out_buffers = &transport.out;
     if (out_buffers->current_buffer_idx != -1)
     {
         SecBuffer *buffer = &out_buffers->desc->pBuffers[out_buffers->current_buffer_idx];
         buffer->cbBuffer = out_buffers->offset;
     }
+    else if (pOutput && (idx = schan_find_sec_buffer_idx(pOutput, 0, SECBUFFER_TOKEN)) != -1)
+    {
+        /* Nothing to send */
+        pOutput->pBuffers[idx].cbBuffer = 0;
+    }
 
-    *pfContextAttr = 0;
-    if (ctx->req_ctx_attr & ISC_REQ_ALLOCATE_MEMORY)
-        *pfContextAttr |= ISC_RET_ALLOCATED_MEMORY;
+    if (pfContextAttr)
+        *pfContextAttr = ctx->req_ctx_attr & SCHAN_SUPPORTED_ATTRIBUTES;
+    if (ptsExpiry)
+    {
+        ptsExpiry->LowPart = 0xffffffff;
+        ptsExpiry->HighPart = 0x7fffffff;
+    }
 
     return ret;
 }
@@ -952,9 +1232,25 @@ SECURITY_STATUS SEC_ENTRY schan_QueryContextAttributesW(
 
     if (!context_handle) return SEC_E_INVALID_HANDLE;
     ctx = schan_get_object(context_handle->dwLower, SCHAN_HANDLE_CTX);
+    if (!ctx || !ctx->connected) return SEC_E_INVALID_HANDLE;
 
     switch(attribute)
     {
+        case SECPKG_ATTR_APPLICATION_PROTOCOL:
+        {
+            SecPkgContext_ApplicationProtocol *protocol = buffer;
+            const char *name = schan_imp_get_application_protocol(ctx->session);
+
+            memset(protocol, 0, sizeof(*protocol));
+            if (name)
+            {
+                protocol->ProtoNegoStatus = PROTO_NEGO_STATUS_SUCCESS;
+                protocol->ProtoNegoExt = PROTO_NEGO_EXT_ALPN;
+                protocol->ProtocolIdSize = strlen(name);
+                memcpy(protocol->ProtocolId, name, protocol->ProtocolIdSize);
+            }
+            return SEC_E_OK;
+        }
         case SECPKG_ATTR_STREAM_SIZES:
         {
             SecPkgContext_ConnectionInfo info;
@@ -1021,6 +1317,7 @@ SECURITY_STATUS SEC_ENTRY schan_QueryContextAttributesA(
 
     switch(attribute)
     {
+        case SECPKG_ATTR_APPLICATION_PROTOCOL:
         case SECPKG_ATTR_STREAM_SIZES:
             return schan_QueryContextAttributesW(context_handle, attribute, buffer);
         case SECPKG_ATTR_REMOTE_CERT_CONTEXT:
@@ -1097,6 +1394,7 @@ static SECURITY_STATUS SEC_ENTRY schan_EncryptMessage(PCtxtHandle context_handle
 
     if (!context_handle) return SEC_E_INVALID_HANDLE;
     ctx = schan_get_object(context_handle->dwLower, SCHAN_HANDLE_CTX);
+    if (!ctx || !ctx->connected) return SEC_E_INVALID_HANDLE;
 
     dump_buffer_desc(message);
 
@@ -1110,6 +1408,7 @@ static SECURITY_STATUS SEC_ENTRY schan_EncryptMessage(PCtxtHandle context_handle
 
     data_size = buffer->cbBuffer;
     data = HeapAlloc(GetProcessHeap(), 0, data_size);
+    if (!data) return SEC_E_INSUFFICIENT_MEMORY;
     memcpy(data, buffer->pvBuffer, data_size);
 
     transport.ctx = ctx;
@@ -1129,7 +1428,8 @@ static SECURITY_STATUS SEC_ENTRY schan_EncryptMessage(PCtxtHandle context_handle
         status = SEC_E_INTERNAL_ERROR;
 
     b = &transport.out;
-    b->desc->pBuffers[b->current_buffer_idx].cbBuffer = b->offset;
+    if (b->current_buffer_idx != -1)
+        b->desc->pBuffers[b->current_buffer_idx].cbBuffer = b->offset;
     HeapFree(GetProcessHeap(), 0, data);
 
     TRACE("Returning %#x.\n", status);
@@ -1209,8 +1509,9 @@ static SECURITY_STATUS SEC_ENTRY schan_DecryptMessage(PCtxtHandle context_handle
     SecBuffer *buffer;
     SIZE_T data_size;
     char *data;
-    unsigned expected_size;
-    SSIZE_T received = 0;
+    unsigned expected_size, missing;
+    SIZE_T received = 0;
+    BOOL closed = FALSE;
     int idx;
     unsigned char *buf_ptr;
 
@@ -1219,6 +1520,7 @@ static SECURITY_STATUS SEC_ENTRY schan_DecryptMessage(PCtxtHandle context_handle
 
     if (!context_handle) return SEC_E_INVALID_HANDLE;
     ctx = schan_get_object(context_handle->dwLower, SCHAN_HANDLE_CTX);
+    if (!ctx || !ctx->connected) return SEC_E_INVALID_HANDLE;
 
     dump_buffer_desc(message);
 
@@ -1228,18 +1530,19 @@ static SECURITY_STATUS SEC_ENTRY schan_DecryptMessage(PCtxtHandle context_handle
     buffer = &message->pBuffers[idx];
     buf_ptr = buffer->pvBuffer;
 
-    expected_size = 5 + ((buf_ptr[3] << 8) | buf_ptr[4]);
+    expected_size = buffer->cbBuffer < 5 ? 5 : 5 + ((buf_ptr[3] << 8) | buf_ptr[4]);
     if(buffer->cbBuffer < expected_size)
     {
         TRACE("Expected %u bytes, but buffer only contains %u bytes\n", expected_size, buffer->cbBuffer);
+        missing = expected_size - buffer->cbBuffer;
         buffer->BufferType = SECBUFFER_MISSING;
-        buffer->cbBuffer = expected_size - buffer->cbBuffer;
+        buffer->cbBuffer = missing;
 
         /* This is a bit weird, but windows does it too */
         idx = schan_find_sec_buffer_idx(message, 0, SECBUFFER_EMPTY);
         buffer = &message->pBuffers[idx];
         buffer->BufferType = SECBUFFER_MISSING;
-        buffer->cbBuffer = expected_size - buffer->cbBuffer;
+        buffer->cbBuffer = missing;
 
         TRACE("Returning SEC_E_INCOMPLETE_MESSAGE\n");
         return SEC_E_INCOMPLETE_MESSAGE;
@@ -1247,6 +1550,7 @@ static SECURITY_STATUS SEC_ENTRY schan_DecryptMessage(PCtxtHandle context_handle
 
     data_size = expected_size - 5;
     data = HeapAlloc(GetProcessHeap(), 0, data_size);
+    if (!data) return SEC_E_INSUFFICIENT_MEMORY;
 
     transport.ctx = ctx;
     init_schan_buffers(&transport.in, message, schan_decrypt_message_get_next_buffer);
@@ -1261,6 +1565,12 @@ static SECURITY_STATUS SEC_ENTRY schan_DecryptMessage(PCtxtHandle context_handle
 
         if (status == SEC_I_CONTINUE_NEEDED)
             break;
+
+        if (status == SEC_I_CONTEXT_EXPIRED)
+        {
+            closed = TRUE;
+            break;
+        }
 
         if (status != SEC_E_OK)
         {
@@ -1293,6 +1603,36 @@ static SECURITY_STATUS SEC_ENTRY schan_DecryptMessage(PCtxtHandle context_handle
     buffer->BufferType = SECBUFFER_STREAM_HEADER;
     buffer->cbBuffer = 5;
 
+    return closed ? SEC_I_CONTEXT_EXPIRED : SEC_E_OK;
+}
+
+/***********************************************************************
+ *              ApplyControlToken
+ */
+SECURITY_STATUS WINAPI schan_ApplyControlToken(PCtxtHandle context_handle, PSecBufferDesc input)
+{
+    struct schan_context *ctx;
+    DWORD token;
+    int idx;
+
+    TRACE("context_handle %p, input %p\n", context_handle, input);
+
+    if (!context_handle) return SEC_E_INVALID_HANDLE;
+    ctx = schan_get_object(context_handle->dwLower, SCHAN_HANDLE_CTX);
+    if (!ctx) return SEC_E_INVALID_HANDLE;
+
+    if (!input || (idx = schan_find_sec_buffer_idx(input, 0, SECBUFFER_TOKEN)) == -1 ||
+        input->pBuffers[idx].cbBuffer < sizeof(token))
+        return SEC_E_INVALID_TOKEN;
+
+    memcpy(&token, input->pBuffers[idx].pvBuffer, sizeof(token));
+    if (token != SCHANNEL_SHUTDOWN)
+    {
+        FIXME("Unsupported control token %u\n", token);
+        return SEC_E_UNSUPPORTED_FUNCTION;
+    }
+
+    ctx->shutdown = TRUE;
     return SEC_E_OK;
 }
 
@@ -1310,6 +1650,7 @@ SECURITY_STATUS SEC_ENTRY schan_DeleteSecurityContext(PCtxtHandle context_handle
     if (ctx->cert)
         CertFreeCertificateContext(ctx->cert);
     schan_imp_dispose_session(ctx->session);
+    HeapFree(GetProcessHeap(), 0, ctx->target);
     HeapFree(GetProcessHeap(), 0, ctx);
 
     return SEC_E_OK;
@@ -1326,7 +1667,7 @@ SecurityFunctionTableA schanTableA = {
     NULL, /* AcceptSecurityContext */
     NULL, /* CompleteAuthToken */
     schan_DeleteSecurityContext,
-    NULL, /* ApplyControlToken */
+    schan_ApplyControlToken,
     schan_QueryContextAttributesA,
     NULL, /* ImpersonateSecurityContext */
     NULL, /* RevertSecurityContext */
@@ -1357,7 +1698,7 @@ SecurityFunctionTableW schanTableW = {
     NULL, /* AcceptSecurityContext */
     NULL, /* CompleteAuthToken */
     schan_DeleteSecurityContext,
-    NULL, /* ApplyControlToken */
+    schan_ApplyControlToken,
     schan_QueryContextAttributesW,
     NULL, /* ImpersonateSecurityContext */
     NULL, /* RevertSecurityContext */
