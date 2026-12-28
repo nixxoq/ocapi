@@ -25,25 +25,32 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
 
+static HRESULT composition_unavailable(void **device)
+{
+    if (!device) return E_INVALIDARG;
+    *device = NULL;
+    return E_ACCESSDENIED;
+}
+
 HRESULT WINAPI DCompositionCreateDevice(IDXGIDevice *dxgi_device, REFIID iid, void **device)
 {
     FIXME("%p, %s, %p.\n", dxgi_device, debugstr_guid(iid), device);
 
-    return E_NOTIMPL;
+    return composition_unavailable(device);
 }
 
 HRESULT WINAPI DCompositionCreateDevice2(IUnknown *rendering_device, REFIID iid, void **device)
 {
     FIXME("%p, %s, %p.\n", rendering_device, debugstr_guid(iid), device);
 
-    return E_NOTIMPL;
+    return composition_unavailable(device);
 }
 
 HRESULT WINAPI DCompositionCreateDevice3(IUnknown *rendering_device, REFIID iid, void **device)
 {
     FIXME("%p, %s, %p.\n", rendering_device, debugstr_guid(iid), device);
 
-    return E_NOTIMPL;
+    return composition_unavailable(device);
 }
 
 HRESULT WINAPI DllCanUnloadNow(VOID)
