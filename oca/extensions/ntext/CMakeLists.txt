@@ -25,6 +25,7 @@ list(APPEND SOURCE
 	csr/capture.c	
 	etw/etw.c	
     etw/trace.c	####### this is a only test ########
+	ntapi/afdpoll.c
 	ntapi/alpc.c	
 	ntapi/hooks.c	
 	ntapi/ntapi.c
