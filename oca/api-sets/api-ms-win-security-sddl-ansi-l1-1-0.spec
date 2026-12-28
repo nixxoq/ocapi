@@ -1,0 +1,4 @@
+@ stdcall ConvertSecurityDescriptorToStringSecurityDescriptorA(ptr long long ptr ptr) advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorA
+@ stdcall ConvertSidToStringSidA(ptr ptr) advapi32.ConvertSidToStringSidA
+@ stdcall ConvertStringSecurityDescriptorToSecurityDescriptorA(str long ptr ptr) advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorA
+@ stdcall ConvertStringSidToSidA(ptr ptr) advapi32.ConvertStringSidToSidA
