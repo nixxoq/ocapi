@@ -116,9 +116,12 @@ public:
     virtual ULONG __stdcall Release();
     void UpdateVolumes();
     void SetState(AudioSessionState newState);
+    vector<IAudioSessionEvents*> SnapshotEvents();
 };
+class SessionLock;
 class MyDeviceEnumerator : public IMMDeviceEnumerator {
 private:
+    friend class SessionLock;
     IUnknown* m_pUnkOuter;
     IUnknown* m_pUnkMarshal;
     BYTE* loopBuf;
@@ -137,6 +140,7 @@ private:
     bool masterMute;
     vector<IAudioEndpointVolumeCallback*> volumeCallbacks;
     CRITICAL_SECTION volumeCS;
+    CRITICAL_SECTION sessionCS; // guards clients, sessions and the lists inside every MyAudioSession
     MyAudioClient* loopMicClient;
     IAudioCaptureClient* loopMicCapture;
     HANDLE pumpThread;
@@ -171,6 +175,7 @@ public:
     virtual HRESULT __stdcall RegisterEndpointNotificationCallback(IMMNotificationClient* pClient);
     virtual HRESULT __stdcall UnregisterEndpointNotificationCallback(IMMNotificationClient* pClient);
     MyAudioSession* GetSession(const GUID& guid, bool create = true);
+    MyAudioSession* AttachClient(const GUID& guid, MyAudioClient* client);
     void RemoveSession(MyAudioSession* s);
     void UpdateAllVolumes();
     void NotifyVolumeChange(const GUID* context);
@@ -220,12 +225,12 @@ private:
     UINT32 bufferFrames;
     UINT32 blockAlign;
     UINT32 rate;
-    REFERENCE_TIME bufferDuration;
-    IDirectSound8* ds;
-    IDirectSoundCapture8* dsc;
-    IDirectSoundBuffer8* dsBuffer;
-    IDirectSoundCaptureBuffer8* dscBuffer;
-    IDirectSoundNotify* dsNotify;
+    REFERENCE_TIME bufferDuration = 0;
+    IDirectSound8* ds = nullptr;
+    IDirectSoundCapture8* dsc = nullptr;
+    IDirectSoundBuffer8* dsBuffer = nullptr;
+    IDirectSoundCaptureBuffer8* dscBuffer = nullptr;
+    IDirectSoundNotify* dsNotify = nullptr;
     DWORD bufferBytes;
     UINT64 lastPos;
     HANDLE hEvent;
@@ -234,10 +239,10 @@ private:
     bool started;
     bool isEventDriven;
     bool locked;
-    void* lockP1;
-    void* lockP2;
-    DWORD lockL1;
-    DWORD lockL2;
+    void* lockP1 = nullptr;
+    void* lockP2 = nullptr;
+    DWORD lockL1 = 0;
+    DWORD lockL2 = 0;
     CRITICAL_SECTION cs;
     static DWORD WINAPI MonitorThread(LPVOID lpParam);
     HRESULT UpdatePositions(UINT32* padding);
@@ -248,13 +253,14 @@ private:
     friend class MyAudioStreamVolume;
     UINT32 currentPaddingFrames;
     DWORD prevPos;
+    LONGLONG prevQpc = 0;
     bool positionsInitialized;
     HRESULT FillSilence();
     AUDCLNT_SHAREMODE shareMode;
     UINT32 periodFrames;
     bool isLoopback;
     bool lowLatencyShared;
-    bool autoconvertPCM;
+    bool autoconvertPCM = false;
     WAVEFORMATEX dsWfx; // actual DirectSound buffer format
     HRESULT InternalInitialize(AUDCLNT_SHAREMODE ShareMode, DWORD StreamFlags, REFERENCE_TIME hnsBufferDuration, REFERENCE_TIME hnsPeriodicity, const WAVEFORMATEX* pFormat, const GUID* AudioSessionGuid);
     UINT64 devicePositionFrames;
