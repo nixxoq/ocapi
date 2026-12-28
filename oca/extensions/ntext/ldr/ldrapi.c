@@ -50,7 +50,7 @@ void* WINAPI LdrResolveDelayLoadedAPI( void* base, const IMAGE_DELAYLOAD_DESCRIP
     const CHAR* name;
     HMODULE *phmod;
     NTSTATUS nts;
-    FARPROC fp;
+    FARPROC fp = NULL;
     INT_PTR id;
 
     DbgPrint( "LdrResolveDelayLoadedAPI: (%p, %p, %p, %p, %p, 0x%08lx)\n", base, desc, dllhook, syshook, addr, flags );
@@ -77,9 +77,11 @@ void* WINAPI LdrResolveDelayLoadedAPI( void* base, const IMAGE_DELAYLOAD_DESCRIP
     }
 
     if (IMAGE_SNAP_BY_ORDINAL(pINT[id].u1.Ordinal))
+    {
         nts = LdrGetProcedureAddress(*phmod, NULL, LOWORD(pINT[id].u1.Ordinal), (void**)&fp);
 		if (nts || !fp)	
 			DbgPrint( "LdrGetProcedureAddress(#%i) not found with result %08x\n", LOWORD(pINT[id].u1.Ordinal), nts);
+    }
     else
     {
         const IMAGE_IMPORT_BY_NAME* iibn = get_rva(base, pINT[id].u1.AddressOfData);

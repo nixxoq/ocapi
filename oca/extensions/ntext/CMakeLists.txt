@@ -30,6 +30,8 @@ list(APPEND SOURCE
 	ntapi/ntapi.c
 	ntapi/shadow_vm.c
 	ntapi/wnf.c
+	ntapi/wow64_child.c
+	ntapi/wow64_syscall.c
 	ntapi/worker.c
 	ldr/ldrapi.c
 	ldr/loader.c
