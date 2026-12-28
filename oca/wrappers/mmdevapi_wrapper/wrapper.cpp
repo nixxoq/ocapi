@@ -15,11 +15,15 @@ HINSTANCE g_hInstance = NULL;
 MyDeviceEnumerator* g_enumerator = nullptr;
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved) {
     switch (ul_reason_for_call) {
-    case DLL_PROCESS_ATTACH:
+    case DLL_PROCESS_ATTACH: {
         g_hInstance = hModule;
         DisableThreadLibraryCalls(hModule);
+        // Clients keep interfaces after CoUninitialize, which would unload this DLL. Stay loaded, like the native one.
+        HMODULE pinned;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&g_hInstance), &pinned);
         g_enumerator = new MyDeviceEnumerator();
         break;
+    }
     case DLL_THREAD_ATTACH:
     case DLL_THREAD_DETACH:
         break;
@@ -65,6 +69,14 @@ LONG g_objects = 0;
 #define DEVICE_STATE_NOTPRESENT 0x00000004UL
 #define DEVICE_STATE_UNPLUGGED 0x00000008UL
 const DWORD DEVICE_STATE_MASK_ALL = DEVICE_STATE_ACTIVE | DEVICE_STATE_DISABLED | DEVICE_STATE_NOTPRESENT | DEVICE_STATE_UNPLUGGED;
+// Streams are opened from several threads at once, and they all share one session.
+class SessionLock {
+public:
+    SessionLock() { EnterCriticalSection(&g_enumerator->sessionCS); }
+    ~SessionLock() { LeaveCriticalSection(&g_enumerator->sessionCS); }
+    SessionLock(const SessionLock&) = delete;
+    SessionLock& operator=(const SessionLock&) = delete;
+};
 struct DeviceInfo {
     GUID guid;
     wstring desc;
@@ -248,15 +260,23 @@ ULONG __stdcall MyAudioSession::Release() {
     return newRef;
 }
 void MyAudioSession::UpdateVolumes() {
+    SessionLock lock;
     for (auto c : clients) {
         c->UpdateVolume();
     }
 }
 void MyAudioSession::SetState(AudioSessionState newState) {
     state = newState;
-    for (auto e : events) {
+    for (auto e : SnapshotEvents()) {
         e->OnStateChanged(state);
+        e->Release();
     }
+}
+// Callbacks run outside the lock. The caller releases each entry.
+vector<IAudioSessionEvents*> MyAudioSession::SnapshotEvents() {
+    SessionLock lock;
+    for (auto e : events) e->AddRef();
+    return events;
 }
 MyDeviceEnumerator::MyDeviceEnumerator(IUnknown* pUnkOuter) : m_pUnkOuter(pUnkOuter ? pUnkOuter : static_cast<IUnknown*>(this)), m_pUnkMarshal(nullptr), loopBuf(nullptr), loopBytes(0), loopReadPos(0ULL), loopWritePos(0ULL), loopPaddingFrames(0), loopPositionFrames(0ULL), ref(1), masterVolume(1.0f), masterMute(false), loopMicClient(nullptr), loopMicCapture(nullptr), pumpThread(nullptr), loopMicEvent(nullptr), loopbackRunning(false), loopbackCount(0) {
     if (m_pUnkOuter == static_cast<IUnknown*>(this)) {
@@ -267,6 +287,7 @@ MyDeviceEnumerator::MyDeviceEnumerator(IUnknown* pUnkOuter) : m_pUnkOuter(pUnkOu
     loopEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
     ZeroMemory(&loopFormat, sizeof(loopFormat));
     InitializeCriticalSection(&volumeCS);
+    InitializeCriticalSection(&sessionCS);
 }
 MyDeviceEnumerator::~MyDeviceEnumerator() {
     if (m_pUnkMarshal) m_pUnkMarshal->Release();
@@ -286,6 +307,7 @@ MyDeviceEnumerator::~MyDeviceEnumerator() {
     if (loopBuf) delete[] loopBuf;
     DeleteCriticalSection(&loopCS);
     DeleteCriticalSection(&volumeCS);
+    DeleteCriticalSection(&sessionCS);
     CloseHandle(loopEvent);
     InterlockedDecrement(&g_objects);
 }
@@ -469,6 +491,7 @@ HRESULT __stdcall MyDeviceEnumerator::GetDevice(const wchar_t* pwstrId, IMMDevic
 }
 HRESULT __stdcall MyDeviceEnumerator::RegisterEndpointNotificationCallback(IMMNotificationClient* pClient) {
     if (pClient == NULL) return E_POINTER;
+    SessionLock lock;
     auto it = std::find(clients.begin(), clients.end(), pClient);
     if (it != clients.end()) return S_OK;
     pClient->AddRef();
@@ -477,6 +500,7 @@ HRESULT __stdcall MyDeviceEnumerator::RegisterEndpointNotificationCallback(IMMNo
 }
 HRESULT __stdcall MyDeviceEnumerator::UnregisterEndpointNotificationCallback(IMMNotificationClient* pClient) {
     if (pClient == NULL) return E_POINTER;
+    SessionLock lock;
     auto it = std::find(clients.begin(), clients.end(), pClient);
     if (it == clients.end()) return S_OK;
     (*it)->Release();
@@ -484,6 +508,7 @@ HRESULT __stdcall MyDeviceEnumerator::UnregisterEndpointNotificationCallback(IMM
     return S_OK;
 }
 MyAudioSession* MyDeviceEnumerator::GetSession(const GUID& guid, bool create) {
+    SessionLock lock;
     for (auto s : sessions) {
         if (IsEqualGUID(s->guid, guid)) return s;
     }
@@ -496,11 +521,20 @@ MyAudioSession* MyDeviceEnumerator::GetSession(const GUID& guid, bool create) {
     sessions.push_back(s);
     return s;
 }
+MyAudioSession* MyDeviceEnumerator::AttachClient(const GUID& guid, MyAudioClient* client) {
+    SessionLock lock;
+    MyAudioSession* s = GetSession(guid, true);
+    s->AddRef();
+    s->clients.push_back(client);
+    return s;
+}
 void MyDeviceEnumerator::RemoveSession(MyAudioSession* s) {
+    SessionLock lock;
     auto it = std::find(sessions.begin(), sessions.end(), s);
     if (it != sessions.end()) sessions.erase(it);
 }
 void MyDeviceEnumerator::UpdateAllVolumes() {
+    SessionLock lock;
     for (auto s : sessions) {
         s->UpdateVolumes();
     }
@@ -530,16 +564,14 @@ DWORD WINAPI MyDeviceEnumerator::PumpFromMicToLoop(LPVOID param) {
             if (hr == AUDCLNT_S_BUFFER_EMPTY || FAILED(hr) || frames == 0) break;
             EnterCriticalSection(&self->loopCS);
             UINT32 bytes = frames * self->loopFormat.Format.nBlockAlign;
-            UINT64 spaceBytes = (self->loopBytes + self->loopReadPos - self->loopWritePos) % self->loopBytes;
-            if (bytes > spaceBytes) {
-                self->loopReadPos = (self->loopReadPos + (bytes - spaceBytes)) % self->loopBytes;
-            }
             UINT32 pos = static_cast<UINT32>(self->loopWritePos % self->loopBytes);
             UINT32 bytes1 = std::min(bytes, self->loopBytes - pos);
             memcpy(self->loopBuf + pos, data, bytes1);
             if (bytes1 < bytes) memcpy(self->loopBuf, data + bytes1, bytes - bytes1);
             self->loopWritePos = (self->loopWritePos + bytes) % self->loopBytes;
-            self->loopPaddingFrames += frames;
+            // Nobody may be reading: old frames get overwritten, so never report more than the ring holds.
+            self->loopPaddingFrames = std::min(self->loopPaddingFrames + frames, self->loopBytes / self->loopFormat.Format.nBlockAlign);
+            self->loopReadPos = (self->loopWritePos + self->loopBytes - self->loopPaddingFrames * self->loopFormat.Format.nBlockAlign) % self->loopBytes;
             self->loopPositionFrames += frames;
             SetEvent(self->loopEvent);
             LeaveCriticalSection(&self->loopCS);
@@ -698,6 +730,13 @@ MyAudioClient::MyAudioClient(EDataFlow f, const GUID& g, IUnknown* pUnkOuter) : 
     ZeroMemory(&sessionGuid, sizeof(GUID));
 }
 MyAudioClient::~MyAudioClient() {
+    if (session) {
+        SessionLock lock;
+        auto it = std::find(session->clients.begin(), session->clients.end(), this);
+        if (it != session->clients.end()) session->clients.erase(it);
+        session->Release();
+        session = nullptr;
+    }
     if (started) Stop();
     if (hThread) {
         started = false;
@@ -730,11 +769,6 @@ MyAudioClient::~MyAudioClient() {
     if (dsc) {
         dsc->Release();
         dsc = nullptr;
-    }
-    if (session) {
-        auto it = std::find(session->clients.begin(), session->clients.end(), this);
-        if (it != session->clients.end()) session->clients.erase(it);
-        session->Release();
     }
     DeleteCriticalSection(&cs);
     if (isLoopback) {
@@ -866,7 +900,7 @@ HRESULT MyAudioClient::InternalInitialize(AUDCLNT_SHAREMODE ShareMode, DWORD Str
     if (bufferDuration == 0) return AUDCLNT_E_BUFFER_SIZE_ERROR;
     bufferFrames = static_cast<UINT32>(((bufferDuration * static_cast<REFERENCE_TIME>(rate)) + 5000000LL) / 10000000LL);
     if (bufferFrames == 0) return AUDCLNT_E_BUFFER_SIZE_ERROR;
-    if (flow == eRender && !isLoopback) {
+    if (!isLoopback) {
         bufferFrames *= 4;
     }
     bufferBytes = bufferFrames * blockAlign;
@@ -1024,9 +1058,7 @@ HRESULT MyAudioClient::InternalInitialize(AUDCLNT_SHAREMODE ShareMode, DWORD Str
     this->shareMode = ShareMode;
     if (AudioSessionGuid) sessionGuid = *AudioSessionGuid;
     else sessionGuid = GUID_NULL;
-    session = g_enumerator->GetSession(sessionGuid, true);
-    session->AddRef();
-    session->clients.push_back(this);
+    session = g_enumerator->AttachClient(sessionGuid, this);
     UpdateVolume();
     return S_OK;
 }
@@ -1107,8 +1139,16 @@ HRESULT MyAudioClient::UpdatePositions(UINT32* padding) {
         LeaveCriticalSection(&cs);
         return hr;
     }
+    LARGE_INTEGER now, freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
     if (!positionsInitialized) {
         prevPos = curPos;
+        prevQpc = now.QuadPart;
+        if (flow == eCapture && !locked) {
+            lastPos = curPos;
+            currentPaddingFrames = 0;
+        }
         positionsInitialized = true;
         *padding = currentPaddingFrames;
         LeaveCriticalSection(&cs);
@@ -1116,12 +1156,40 @@ HRESULT MyAudioClient::UpdatePositions(UINT32* padding) {
     }
     DWORD deltaBytes = (curPos >= prevPos) ? (curPos - prevPos) : (bufferBytes - prevPos + curPos);
     UINT32 deltaFrames = deltaBytes / blockAlign;
+    // DirectSound cursors may step back a little. That looks like almost a whole lap, which the clock rules out.
+    double elapsedFrames = static_cast<double>(now.QuadPart - prevQpc) * rate / freq.QuadPart;
+    if (deltaFrames > elapsedFrames + bufferFrames / 2) {
+        *padding = currentPaddingFrames;
+        LeaveCriticalSection(&cs);
+        return S_OK;
+    }
+    prevQpc = now.QuadPart;
     devicePositionFrames += deltaFrames;
+    // lastPos and the padding must keep describing the same place in the ring, also after the client was late.
     if (flow == eRender) {
-        currentPaddingFrames = (deltaFrames > currentPaddingFrames) ? 0 : currentPaddingFrames - deltaFrames;
+        if (deltaFrames <= currentPaddingFrames) {
+            currentPaddingFrames -= deltaFrames;
+        }
+        else {
+            currentPaddingFrames = 0;
+            if (!locked) {
+                // Underrun: continue at the write cursor, and do not replay the previous lap.
+                FillSilence();
+                lastPos = curSafe;
+                currentPaddingFrames = ((curSafe + bufferBytes - curPos) % bufferBytes) / blockAlign;
+            }
+        }
     }
     else {
-        currentPaddingFrames = std::min(currentPaddingFrames + deltaFrames, bufferFrames);
+        currentPaddingFrames += deltaFrames;
+        if (currentPaddingFrames >= bufferFrames) {
+            currentPaddingFrames = bufferFrames;
+            if (!locked) {
+                // Overrun: the oldest part is being overwritten, keep the newer half.
+                currentPaddingFrames = bufferFrames / 2;
+                lastPos = (curPos + bufferBytes - currentPaddingFrames * blockAlign) % bufferBytes;
+            }
+        }
     }
     prevPos = curPos;
     *padding = currentPaddingFrames;
@@ -1299,9 +1367,7 @@ HRESULT __stdcall MyAudioClient::GetService(REFIID riid, void** ppv) {
     }
     else if (riid == IID_IAudioSessionControl || riid == IID_IAudioSessionControl2) {
         if (session == nullptr) {
-            session = g_enumerator->GetSession(sessionGuid, true);
-            session->AddRef();
-            session->clients.push_back(this);
+            session = g_enumerator->AttachClient(sessionGuid, this);
         }
         MyAudioSessionControl* ctrl = new MyAudioSessionControl(session);
         HRESULT hr = ctrl->QueryInterface(riid, ppv);
@@ -1310,9 +1376,7 @@ HRESULT __stdcall MyAudioClient::GetService(REFIID riid, void** ppv) {
     }
     else if (riid == IID_ISimpleAudioVolume) {
         if (session == nullptr) {
-            session = g_enumerator->GetSession(sessionGuid, true);
-            session->AddRef();
-            session->clients.push_back(this);
+            session = g_enumerator->AttachClient(sessionGuid, this);
         }
         *ppv = new MySimpleAudioVolume(session);
         return S_OK;
@@ -1560,9 +1624,7 @@ HRESULT __stdcall MyRenderClient::ReleaseBuffer(UINT32 NumFramesWritten, DWORD d
     parent->lastPos += bytes;
     parent->currentPaddingFrames = std::min(parent->currentPaddingFrames + NumFramesWritten, parent->bufferFrames);
     if (NumFramesWritten > 0 && parent->session == nullptr && parent->flow == eRender && !parent->isLoopback) {
-        parent->session = g_enumerator->GetSession(parent->sessionGuid, true);
-        parent->session->AddRef();
-        parent->session->clients.push_back(parent);
+        parent->session = g_enumerator->AttachClient(parent->sessionGuid, parent);
         parent->UpdateVolume();
     }
     parent->locked = false;
@@ -1615,7 +1677,7 @@ HRESULT __stdcall MyCaptureClient::GetBuffer(BYTE** ppData, UINT32* pNumFramesTo
             *ppData = NULL;
             *pNumFramesToRead = 0;
             LeaveCriticalSection(&g_enumerator->loopCS);
-            return S_OK;
+            return AUDCLNT_S_BUFFER_EMPTY;
         }
         double ratio = (double)parent->rate / g_enumerator->loopFormat.Format.nSamplesPerSec;
         UINT32 frames = static_cast<UINT32>(loopPadFrames * ratio + 0.5);
@@ -1635,7 +1697,7 @@ HRESULT __stdcall MyCaptureClient::GetBuffer(BYTE** ppData, UINT32* pNumFramesTo
         memcpy(rawData, g_enumerator->loopBuf + pos, bytes1);
         if (bytes1 < loopBytesToRead) memcpy(rawData + bytes1, g_enumerator->loopBuf, loopBytesToRead - bytes1);
         UINT32 loopChannels = g_enumerator->loopFormat.Format.nChannels;
-        float* fRaw = new float[loopPadFrames * loopChannels];
+        float* fRaw = new float[(loopPadFrames + 1) * loopChannels](); // ResampleFloat looks one frame ahead
         if (fRaw == nullptr) {
             delete[] rawData;
             LeaveCriticalSection(&g_enumerator->loopCS);
@@ -1668,7 +1730,7 @@ HRESULT __stdcall MyCaptureClient::GetBuffer(BYTE** ppData, UINT32* pNumFramesTo
     if (padding == 0) {
         *ppData = NULL;
         *pNumFramesToRead = 0;
-        return S_OK;
+        return AUDCLNT_S_BUFFER_EMPTY;
     }
     UINT32 bytes = padding * parent->blockAlign;
     EnterCriticalSection(&parent->cs);
@@ -1696,7 +1758,7 @@ HRESULT __stdcall MyCaptureClient::GetBuffer(BYTE** ppData, UINT32* pNumFramesTo
     return S_OK;
 }
 HRESULT __stdcall MyCaptureClient::ReleaseBuffer(UINT32 NumFramesRead) {
-    if (!parent->locked) return AUDCLNT_E_OUT_OF_ORDER;
+    if (!parent->locked) return NumFramesRead ? AUDCLNT_E_OUT_OF_ORDER : S_OK;
     UINT32 bytes = NumFramesRead * parent->blockAlign;
     if (parent->isLoopback) {
         EnterCriticalSection(&g_enumerator->loopCS);
@@ -2382,6 +2444,7 @@ HRESULT __stdcall MyAudioSessionManager2::GetSimpleAudioVolume(const GUID* Audio
 HRESULT __stdcall MyAudioSessionManager2::GetSessionEnumerator(IAudioSessionEnumerator** SessionEnumerator) {
     if (SessionEnumerator == NULL) return E_POINTER;
     *SessionEnumerator = NULL;
+    SessionLock lock;
     *SessionEnumerator = new MyAudioSessionEnumerator(g_enumerator->sessions);
     if (*SessionEnumerator == nullptr) return E_OUTOFMEMORY;
     return S_OK;
@@ -2504,8 +2567,9 @@ HRESULT __stdcall MyAudioSessionControl::GetDisplayName(LPWSTR* pRetVal) {
 }
 HRESULT __stdcall MyAudioSessionControl::SetDisplayName(LPCWSTR Value, const GUID* EventContext) {
     session->displayName = Value ? Value : L"";
-    for (auto e : session->events) {
+    for (auto e : session->SnapshotEvents()) {
         e->OnDisplayNameChanged(session->displayName.c_str(), EventContext);
+        e->Release();
     }
     return S_OK;
 }
@@ -2518,8 +2582,9 @@ HRESULT __stdcall MyAudioSessionControl::GetIconPath(LPWSTR* pRetVal) {
 }
 HRESULT __stdcall MyAudioSessionControl::SetIconPath(LPCWSTR Value, const GUID* EventContext) {
     session->iconPath = Value ? Value : L"";
-    for (auto e : session->events) {
+    for (auto e : session->SnapshotEvents()) {
         e->OnIconPathChanged(session->iconPath.c_str(), EventContext);
+        e->Release();
     }
     return S_OK;
 }
@@ -2533,6 +2598,7 @@ HRESULT __stdcall MyAudioSessionControl::SetGroupingParam(const GUID* Override, 
 }
 HRESULT __stdcall MyAudioSessionControl::RegisterAudioSessionNotification(IAudioSessionEvents* NewNotifications) {
     if (NewNotifications == NULL) return E_POINTER;
+    SessionLock lock;
     auto it = std::find(session->events.begin(), session->events.end(), NewNotifications);
     if (it == session->events.end()) {
         NewNotifications->AddRef();
@@ -2542,6 +2608,7 @@ HRESULT __stdcall MyAudioSessionControl::RegisterAudioSessionNotification(IAudio
 }
 HRESULT __stdcall MyAudioSessionControl::UnregisterAudioSessionNotification(IAudioSessionEvents* NewNotifications) {
     if (NewNotifications == NULL) return E_POINTER;
+    SessionLock lock;
     auto it = std::find(session->events.begin(), session->events.end(), NewNotifications);
     if (it == session->events.end()) return S_OK;
     (*it)->Release();
@@ -2608,8 +2675,9 @@ HRESULT __stdcall MySimpleAudioVolume::SetMasterVolume(float fLevel, const GUID*
     if (fLevel < 0.0f || fLevel > 1.0f) return E_INVALIDARG;
     session->volume = fLevel;
     session->UpdateVolumes();
-    for (auto e : session->events) {
+    for (auto e : session->SnapshotEvents()) {
         e->OnSimpleVolumeChanged(fLevel, session->mute, EventContext);
+        e->Release();
     }
     return S_OK;
 }
@@ -2621,8 +2689,9 @@ HRESULT __stdcall MySimpleAudioVolume::GetMasterVolume(float* pfLevel) {
 HRESULT __stdcall MySimpleAudioVolume::SetMute(BOOL bMute, const GUID* EventContext) {
     session->mute = bMute;
     session->UpdateVolumes();
-    for (auto e : session->events) {
+    for (auto e : session->SnapshotEvents()) {
         e->OnSimpleVolumeChanged(session->volume, bMute, EventContext);
+        e->Release();
     }
     return S_OK;
 }
