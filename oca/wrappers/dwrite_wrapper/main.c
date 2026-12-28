@@ -104,8 +104,13 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD reason, LPVOID reserved)
          * and call DWriteCreateFactory() only after lockdown, when LoadLibraryW
          * cannot open dwritecore.dll from disk. Pre-load dwritecore.dll here
          * while the process still has filesystem access.
+         *
+         * Not when the executable imports dwrite.dll statically (reserved is
+         * not NULL then, e.g. Electron 22). Other static imports may not be
+         * initialized yet, so DllMain of a dependency of dwritecore.dll crashes.
+         * The loader then never initializes the rest of them, ucrtbase.dll too.
          */
-        if (ShouldUseDWriteCore())
+        if (!reserved && ShouldUseDWriteCore())
             ResolveBackendFactory(L"dwritecore.dll");
         break;
     case DLL_PROCESS_DETACH:
