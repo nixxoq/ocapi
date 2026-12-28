@@ -25,20 +25,20 @@ Revision History:
 DWORD 
 NTAPI
 AlpcGetHeaderSize(
-	DWORD Buffer
+	DWORD Flags
 )
 {
-  DWORD result; // eax
+  DWORD result;
 
-  result = 8;
-  if ( Buffer < 0 )
-    result = 20;
-  if ( (Buffer & 0x40000000) != 0 )
-    result += 16;
-  if ( (Buffer & 0x20000000) != 0 )
-    result += 20;
-  if ( (Buffer & 0x10000000) != 0 )
-    result += 16;
+  result = sizeof(ALPC_MESSAGE_ATTRIBUTES);
+  if ( Flags & 0x80000000 ) // security
+    result += 3 * sizeof(PVOID);
+  if ( Flags & 0x40000000 ) // data view
+    result += 4 * sizeof(PVOID);
+  if ( Flags & 0x20000000 ) // context
+    result += sizeof(ALPC_CONTEXT_ATTR);
+  if ( Flags & 0x10000000 ) // handle:*/
+    result += 2 * sizeof(PVOID) + 2 * sizeof(ULONG);
   return result;
 }
 
