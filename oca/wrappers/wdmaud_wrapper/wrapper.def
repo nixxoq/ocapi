@@ -1,0 +1,9 @@
+LIBRARY wdmaud.drv
+EXPORTS
+    DriverProc=wdmaudbase.DriverProc @1
+    auxMessage=wdmaudbase.auxMessage @2
+    midMessage=wdmaudbase.midMessage @3
+    modMessage=wdmaudbase.modMessage @4
+    mxdMessage=wdmaudbase.mxdMessage @5
+    widMessage=wdmaudbase.widMessage @6
+    wodMessage=wrap_wodMessage @7
