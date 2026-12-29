@@ -81,6 +81,7 @@ list(APPEND SOURCE
 
 # For schannel_wrapper
 add_library(mbedtls_static STATIC ${SOURCE})
+add_dependencies(mbedtls_static psdk)
 
 add_library(mbedtls MODULE
     ${SOURCE}
