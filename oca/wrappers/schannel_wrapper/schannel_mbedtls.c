@@ -669,6 +669,89 @@ SECURITY_STATUS schan_imp_get_connection_info(schan_imp_session session,
     return SEC_E_OK;
 }
 
+static const WCHAR *schannel_get_cipher_name(ALG_ID cipher)
+{
+    switch (cipher)
+    {
+        case CALG_AES_128:
+        case CALG_AES_192:
+        case CALG_AES_256: return L"AES";
+        case CALG_3DES:    return L"3DES";
+        case CALG_DES:     return L"DES";
+        case CALG_RC4:     return L"RC4";
+        default:           return L"";
+    }
+}
+
+static const WCHAR *schannel_get_hash_name(ALG_ID hash)
+{
+    switch (hash)
+    {
+        case CALG_MD5:     return L"MD5";
+        case CALG_SHA1:    return L"SHA1";
+        case CALG_SHA_256: return L"SHA256";
+        case CALG_SHA_384: return L"SHA384";
+        default:           return L"";
+    }
+}
+
+static void schannel_get_kx_names(int key_exchange, const WCHAR **exchange, const WCHAR **certificate)
+{
+    *exchange = *certificate = L"";
+
+    switch (key_exchange)
+    {
+        case MBEDTLS_KEY_EXCHANGE_RSA:         *exchange = L"RSA";  *certificate = L"RSA";   break;
+        case MBEDTLS_KEY_EXCHANGE_DHE_RSA:     *exchange = L"DH";   *certificate = L"RSA";   break;
+        case MBEDTLS_KEY_EXCHANGE_ECDH_RSA:
+        case MBEDTLS_KEY_EXCHANGE_ECDHE_RSA:   *exchange = L"ECDH"; *certificate = L"RSA";   break;
+        case MBEDTLS_KEY_EXCHANGE_ECDH_ECDSA:
+        case MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA: *exchange = L"ECDH"; *certificate = L"ECDSA"; break;
+    }
+}
+
+SECURITY_STATUS schan_imp_get_cipher_info(schan_imp_session session, SecPkgContext_CipherInfo *info)
+{
+    MBEDTLS_SESSION *s = (MBEDTLS_SESSION *)session;
+    int ciphersuite_id = mbedtls_ssl_get_ciphersuite_id(mbedtls_ssl_get_ciphersuite(&s->ssl));
+    const mbedtls_ssl_ciphersuite_t *suite = mbedtls_ssl_ciphersuite_from_id(ciphersuite_id);
+    const mbedtls_cipher_info_t *cipher;
+    const WCHAR *exchange, *certificate;
+    int i;
+
+    TRACE("MBEDTLS schan_imp_get_cipher_info %p %p.\n", session, info);
+
+    if (!suite || !(cipher = mbedtls_cipher_info_from_type(suite->cipher)))
+        return SEC_E_INTERNAL_ERROR;
+
+    memset(info, 0, sizeof(*info));
+    info->dwVersion = SECPKGCONTEXT_CIPHERINFO_V1;
+    info->dwProtocol = (s->ssl.major_ver << 8) | s->ssl.minor_ver; /* As on the wire, not SP_PROT_* */
+    info->dwCipherSuite = info->dwBaseCipherSuite = ciphersuite_id;
+
+    /* mbedTLS has the standard names, but with dashes */
+    for (i = 0; suite->name[i] && i < SZ_ALG_MAX_SIZE - 1; i++)
+        info->szCipherSuite[i] = suite->name[i] == '-' ? '_' : suite->name[i];
+
+    lstrcpynW(info->szCipher, schannel_get_cipher_name(schannel_get_cipher_algid(ciphersuite_id)), SZ_ALG_MAX_SIZE);
+    info->dwCipherLen = cipher->key_bitlen;
+    info->dwCipherBlockLen = cipher->block_size;
+
+    /* AEAD suites have no separate MAC, their hash is only used to derive keys */
+    if (cipher->mode == MBEDTLS_MODE_CBC || cipher->mode == MBEDTLS_MODE_STREAM)
+    {
+        lstrcpynW(info->szHash, schannel_get_hash_name(schannel_get_mac_algid(ciphersuite_id)), SZ_ALG_MAX_SIZE);
+        info->dwHashLen = schannel_get_mac_key_size(ciphersuite_id) / CHAR_BIT;
+    }
+
+    schannel_get_kx_names(suite->key_exchange, &exchange, &certificate);
+    lstrcpynW(info->szExchange, exchange, SZ_ALG_MAX_SIZE);
+    lstrcpynW(info->szCertificate, certificate, SZ_ALG_MAX_SIZE);
+    info->dwMaxExchangeLen = 65536; /* No limit */
+
+    return SEC_E_OK;
+}
+
 SECURITY_STATUS schan_imp_get_session_peer_certificate(schan_imp_session session, HCERTSTORE store,
                                                        PCCERT_CONTEXT *ret)
 {
