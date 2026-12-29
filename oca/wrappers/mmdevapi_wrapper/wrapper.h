@@ -15,6 +15,7 @@
 #include <endpointvolume.h>
 #include <propsys.h>
 #include <propvarutil.h>
+#include "process_loopback.h"
 #include <string>
 #include <vector>
 using std::wstring;
@@ -256,6 +257,7 @@ private:
     LONGLONG prevQpc = 0;
     bool positionsInitialized;
     HRESULT FillSilence();
+    LoopbackTap tap;
     AUDCLNT_SHAREMODE shareMode;
     UINT32 periodFrames;
     bool isLoopback;

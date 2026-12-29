@@ -140,38 +140,7 @@ static void ResampleFloat(const float* src, UINT32 srcChannels, UINT32 srcFrames
         memset(dest, 0, destFrames * destChannels * sizeof(float));
     }
 }
-static void ConvertToFloat(const BYTE* src, const WAVEFORMATEXTENSIBLE& srcFmt, float* destFloat, UINT32 frames) {
-    UINT32 channels = srcFmt.Format.nChannels;
-    UINT32 samples = frames * channels;
-    UINT32 bits = srcFmt.Format.wBitsPerSample;
-    if (IsFloatFormat(srcFmt)) {
-        memcpy(destFloat, src, frames * srcFmt.Format.nBlockAlign);
-    }
-    else if (bits == 8) {
-        for (UINT32 i = 0; i < samples; ++i) {
-            destFloat[i] = (static_cast<float>(src[i]) - 128.0f) / 128.0f;
-        }
-    }
-    else if (bits == 16) {
-        const int16_t* s = reinterpret_cast<const int16_t*>(src);
-        for (UINT32 i = 0; i < samples; ++i) {
-            destFloat[i] = static_cast<float>(s[i]) / 32768.0f;
-        }
-    }
-    else if (bits == 24) {
-        for (UINT32 i = 0; i < samples; ++i) {
-            int32_t val = static_cast<int32_t>(src[i * 3]) | (static_cast<int32_t>(src[i * 3 + 1]) << 8) | (static_cast<int32_t>(static_cast<int8_t>(src[i * 3 + 2])) << 16);
-            destFloat[i] = static_cast<float>(val) / 8388608.0f;
-        }
-    }
-    else if (bits == 32) {
-        const int32_t* s = reinterpret_cast<const int32_t*>(src);
-        for (UINT32 i = 0; i < samples; ++i) {
-            destFloat[i] = static_cast<float>(s[i]) / 2147483648.0f;
-        }
-    }
-}
-static void ConvertFromFloat(const float* fSrc, const WAVEFORMATEXTENSIBLE& destFmt, BYTE* dest, UINT32 frames) {
+void ConvertFromFloat(const float* fSrc, const WAVEFORMATEXTENSIBLE& destFmt, BYTE* dest, UINT32 frames) {
     UINT32 channels = destFmt.Format.nChannels;
     UINT32 samples = frames * channels;
     UINT32 bits = destFmt.Format.wBitsPerSample;
@@ -865,7 +834,7 @@ HRESULT MyAudioClient::InternalInitialize(AUDCLNT_SHAREMODE ShareMode, DWORD Str
     }
     else {
         format.Format = *pFormat;
-        format.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+        format.SubFormat = pFormat->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : KSDATAFORMAT_SUBTYPE_PCM;
         format.Samples.wValidBitsPerSample = pFormat->wBitsPerSample;
     }
     rate = pFormat->nSamplesPerSec;
@@ -918,6 +887,9 @@ HRESULT MyAudioClient::InternalInitialize(AUDCLNT_SHAREMODE ShareMode, DWORD Str
         if (FAILED(hr)) return hr;
         hr = ds->Initialize(IsEqualGUID(deviceGuid, GUID_NULL) ? NULL : &deviceGuid);
         if (FAILED(hr)) return hr;
+        // This stream has its own tap, so dsound_wrapper must not record it again. The native dsound knows nothing of this.
+        IUnknown* unused = NULL;
+        ds->QueryInterface(IID_OcaDirectSoundNoTap, (void**)&unused);
         DWORD coopLevel = (ShareMode == AUDCLNT_SHAREMODE_SHARED) ? DSSCL_NORMAL : DSSCL_EXCLUSIVE;
         ds->SetCooperativeLevel(GetDesktopWindow(), coopLevel);
         IDirectSoundBuffer* temp = NULL;
@@ -1295,6 +1267,9 @@ HRESULT __stdcall MyAudioClient::Stop() {
     }
     if (flow == eRender && !isLoopback) {
         if (dsBuffer) dsBuffer->Stop();
+        EnterCriticalSection(&cs);
+        tap.Stop();
+        LeaveCriticalSection(&cs);
     }
     else if (flow == eCapture && !isLoopback) {
         if (dscBuffer) dscBuffer->Stop();
@@ -1615,6 +1590,8 @@ HRESULT __stdcall MyRenderClient::ReleaseBuffer(UINT32 NumFramesWritten, DWORD d
         BYTE* dataToApply = usingTemp ? tempBuffer : static_cast<BYTE*>(parent->lockP1);
         ApplyChannelVolumes(dataToApply, parent->format, NumFramesWritten, parent->channelVolumes);
     }
+    float gain = parent->session == nullptr ? 1.0f : parent->session->mute ? 0.0f : parent->session->volume;
+    parent->tap.Write(usingTemp ? tempBuffer : static_cast<BYTE*>(parent->lockP1), parent->format, NumFramesWritten, parent->currentPaddingFrames, gain);
     if (usingTemp) {
         DWORD bytes1 = std::min<DWORD>(bytes, parent->lockL1);
         memcpy(parent->lockP1, tempBuffer, bytes1);
@@ -2816,7 +2793,9 @@ public:
         deviceInterfacePath = _wcsdup(path);
         riid = r;
         if (params) {
-            activationParams = *params;
+            // The caller may free its blob before the thread runs.
+            PropVariantInit(&activationParams);
+            PropVariantCopy(&activationParams, params);
         }
         else {
             PropVariantInit(&activationParams);
@@ -2827,10 +2806,9 @@ public:
         if (deviceInterfacePath) free(deviceInterfacePath);
         if (activatedInterface) activatedInterface->Release();
         handler->Release();
-        if (thread) {
-            WaitForSingleObject(thread, INFINITE);
-            CloseHandle(thread);
-        }
+        PropVariantClear(&activationParams);
+        // The thread holds a reference and may be the one that runs this, so do not wait for it.
+        if (thread) CloseHandle(thread);
     }
     HRESULT __stdcall QueryInterface(REFIID iid, void** ppv) {
         if (ppv == NULL) return E_POINTER;
@@ -2866,8 +2844,13 @@ public:
         CoInitialize(NULL);
         MyActivateAudioInterfaceAsyncOperation* self = static_cast<MyActivateAudioInterfaceAsyncOperation*>(param);
         IMMDevice* dev = NULL;
-        HRESULT hr = g_enumerator->GetDevice(self->deviceInterfacePath, &dev);
-        if (SUCCEEDED(hr)) {
+        HRESULT hr;
+        if (IsProcessLoopbackPath(self->deviceInterfacePath)) {
+            void* intf = NULL;
+            self->activateResult = CreateProcessLoopbackClient(self->riid, &self->activationParams, &intf);
+            self->activatedInterface = static_cast<IUnknown*>(intf);
+        }
+        else if (SUCCEEDED(hr = g_enumerator->GetDevice(self->deviceInterfacePath, &dev))) {
             void* intf = NULL;
             hr = dev->Activate(self->riid, CLSCTX_INPROC_SERVER, &self->activationParams, &intf);
             self->activatedInterface = static_cast<IUnknown*>(intf);
@@ -2950,7 +2933,6 @@ extern "C" {
         MyActivateAudioInterfaceAsyncOperation* op = new MyActivateAudioInterfaceAsyncOperation(deviceInterfacePath, riid, activationParams, completionHandler);
         if (op == NULL) return E_OUTOFMEMORY;
         *asyncOp = op;
-        op->AddRef();
         op->Start();
         return S_OK;
     }
