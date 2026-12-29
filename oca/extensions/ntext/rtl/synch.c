@@ -148,47 +148,14 @@ static NTSTATUS RtlpReleaseWaiter(PVOID Key)
 	return NtReleaseKeyedEvent(GlobalKeyedEventHandle, Key, FALSE, NULL);
 }
 
-static NTSTATUS NTAPI SecondWaitWorkaroundNtWaitForKeyedEvent(
-    IN HANDLE               KeyedEventHandle,
-    IN YY_CV_WAIT_BLOCK*              Key,
-    IN BOOLEAN              Alertable,
-    IN PLARGE_INTEGER       Timeout OPTIONAL
-)
+// Wakes a thread that waits in RtlpWaitForConditionVariable
+static NTSTATUS RtlpWakeConditionVariableWaiter(YY_CV_WAIT_BLOCK* pBlock)
 {
-	NTSTATUS Status;
-   // 目前只有Windows XP收到报告说会卡死，所以我们这里判断一下
-   if (Timeout == NULL)// && NtCurrentTeb()->ProcessEnvironmentBlock->OSMajorVersion < 6)
-   {
-       LARGE_INTEGER _nTimeOut;
-       NtFormatTimeOut(&_nTimeOut, 0);
-       for (; Key->uWakeupThreadId == 0;)
-       {
-           Status = NtWaitForKeyedEvent(KeyedEventHandle, (PVOID)Key, Alertable, &_nTimeOut);
-           if (Status != STATUS_TIMEOUT)
-              return STATUS_TIMEOUT;
-           }
+	if (pBlock->WakeEvent)
+		return NtSetEvent(pBlock->WakeEvent, NULL);
 
-           // 等5毫秒应该足够唤醒线程调用Release了
-           // 这里只是经验假设，可能不能彻底规避问题。但是正常情况下应该足以缓解死等问题。
-           NtWaitForKeyedEvent(KeyedEventHandle, Key, Alertable, NtFormatTimeOut(&_nTimeOut, 5));
-           return STATUS_SUCCESS;
-    }
-    return NtWaitForKeyedEvent(KeyedEventHandle, Key, Alertable, Timeout);
+	return RtlpReleaseWaiter(pBlock);
 }
-
-static NTSTATUS NTAPI SecondWaitWorkaroundNtReleaseKeyedEvent(
-	IN HANDLE               KeyedEventHandle,
-	IN YY_CV_WAIT_BLOCK*             Key,
-	IN BOOLEAN              Alertable,
-	IN PLARGE_INTEGER       Timeout OPTIONAL
-)
-{
-   InterlockedExchange((volatile long*)&Key->uWakeupThreadId, HandleToUlong(NtCurrentTeb()->ClientId.UniqueThread));
-   if (RtlDllShutdownInProgress())
-       return STATUS_SUCCESS;
-   return NtReleaseKeyedEvent(KeyedEventHandle, Key, Alertable, Timeout);
-}
-
 
 static ULONG_PTR* GetBlockByWaitOnAddressHashTable(LPVOID Address)
 {
@@ -919,7 +886,7 @@ static void __fastcall RtlpWakeConditionVariable(RTL_CONDITION_VARIABLE *Conditi
 		{
 			if (pWake->SRWLock == NULL || RtlpQueueWaitBlockToSRWLock(pWake, pWake->SRWLock, (pWake->flag >> 2) & 0x1) == FALSE)
 			{
-				SecondWaitWorkaroundNtReleaseKeyedEvent(GlobalKeyedEventHandle, pWake, 0, NULL);
+				RtlpWakeConditionVariableWaiter(pWake);
 			}
 		}
 
@@ -996,7 +963,7 @@ RtlWakeAllConditionVariable(
 
 					if (!InterlockedBitTestAndReset((volatile LONG*)&pBlock->flag, 1))
 					{
-						SecondWaitWorkaroundNtReleaseKeyedEvent(GlobalKeyedEventHandle, pBlock, FALSE, NULL);
+						RtlpWakeConditionVariableWaiter(pBlock);
 					}
 
 					pBlock = Tmp;
@@ -1104,7 +1071,8 @@ static BOOL __fastcall RtlpWakeSingle(RTL_CONDITION_VARIABLE *ConditionVariable,
 							{
 								back = (size_t)(pWaitBlock->back);
 
-								New = back == 0 ? back : back ^ ((New ^ back) & 0xF);
+								// Keep the wakes that other threads have added to Current in the meantime
+								New = back == 0 ? back : back ^ ((Current ^ back) & 0xF);
 
 								Last = (size_t)InterlockedCompareExchangePointer((void *volatile *)ConditionVariable, (volatile long*)New, (volatile long*)Current);
 
@@ -1148,6 +1116,42 @@ static BOOL __fastcall RtlpWakeSingle(RTL_CONDITION_VARIABLE *ConditionVariable,
 	return FALSE;
 }			
 
+// NtWaitForKeyedEvent of NT 5.x may return STATUS_TIMEOUT although it has consumed the
+// release. The caller cannot tell whether the waking thread is still about to release it:
+// waiting again may block this thread forever, not waiting may block the waking thread
+// forever. An event stays signaled, so waits with a timeout use one instead.
+static NTSTATUS RtlpCreateConditionVariableWakeEvent(YY_CV_WAIT_BLOCK* pBlock, const LARGE_INTEGER* Timeout)
+{
+	pBlock->WakeEvent = NULL;
+
+	if (Timeout == NULL)
+		return STATUS_SUCCESS;
+
+	return NtCreateEvent(&pBlock->WakeEvent, SYNCHRONIZE | EVENT_MODIFY_STATE, NULL, SynchronizationEvent, FALSE);
+}
+
+static NTSTATUS RtlpWaitForConditionVariable(RTL_CONDITION_VARIABLE* ConditionVariable, YY_CV_WAIT_BLOCK* pBlock, const LARGE_INTEGER* Timeout)
+{
+	NTSTATUS Status;
+
+	if (pBlock->WakeEvent == NULL)
+		return NtWaitForKeyedEvent(GlobalKeyedEventHandle, pBlock, FALSE, NULL);
+
+	Status = NtWaitForSingleObject(pBlock->WakeEvent, FALSE, (PLARGE_INTEGER)Timeout);
+
+	if (Status == STATUS_TIMEOUT && RtlpWakeSingle(ConditionVariable, pBlock) == FALSE)
+	{
+		// Another thread has already taken the block off the list and still uses it until it
+		// sets the event. During process shutdown that thread is already terminated.
+		if (!RtlDllShutdownInProgress())
+			NtWaitForSingleObject(pBlock->WakeEvent, FALSE, NULL);
+
+		Status = STATUS_SUCCESS;
+	}
+
+	return Status;
+}
+
 NTSTATUS
 NTAPI
 RtlSleepConditionVariableCS(
@@ -1166,7 +1170,16 @@ RtlSleepConditionVariableCS(
 	StackWaitBlock.next = NULL;
 	StackWaitBlock.flag = 2;
 	StackWaitBlock.SRWLock = NULL;
-	StackWaitBlock.uWakeupThreadId = 0;
+
+	if (!NT_SUCCESS(RtlpCreateConditionVariableWakeEvent(&StackWaitBlock, dwMilliseconds)))
+	{
+		// Out of resources. Return like after a spurious wake, the caller checks its condition again.
+		RtlLeaveCriticalSection(CriticalSection);
+		NtYieldExecution();
+		RtlEnterCriticalSection(CriticalSection);
+		return STATUS_SUCCESS;
+	}
+
 	OldConditionVariable = *(size_t*)ConditionVariable;			
 
 	for (;;)
@@ -1214,15 +1227,11 @@ RtlSleepConditionVariableCS(
 
 	if (InterlockedBitTestAndReset((volatile LONG*)&StackWaitBlock.flag, 1))
 	{	
-		Status = NtWaitForKeyedEvent(GlobalKeyedEventHandle, (PVOID)&StackWaitBlock, 0, dwMilliseconds);
-
-		if (Status == STATUS_TIMEOUT && RtlpWakeSingle(ConditionVariable, &StackWaitBlock) == FALSE)
-		{
-			SecondWaitWorkaroundNtWaitForKeyedEvent(GlobalKeyedEventHandle, &StackWaitBlock, 0, NULL);
-			//NtWaitForKeyedEvent(GlobalKeyedEventHandle, (PVOID)&StackWaitBlock, 0, NULL);
-			Status = STATUS_SUCCESS;
-		}
+		Status = RtlpWaitForConditionVariable(ConditionVariable, &StackWaitBlock, dwMilliseconds);
 	}
+
+	if (StackWaitBlock.WakeEvent)
+		NtClose(StackWaitBlock.WakeEvent);
 
 	RtlEnterCriticalSection(CriticalSection);
 
@@ -1255,7 +1264,25 @@ RtlSleepConditionVariableSRW(
 		StackWaitBlock.next = NULL;
 		StackWaitBlock.flag = 2;
 		StackWaitBlock.SRWLock = NULL;
-		StackWaitBlock.uWakeupThreadId = 0;
+
+		if (!NT_SUCCESS(RtlpCreateConditionVariableWakeEvent(&StackWaitBlock, dwMilliseconds)))
+		{
+			// Out of resources. Return like after a spurious wake, the caller checks its condition again.
+			if (Flags & RTL_CONDITION_VARIABLE_LOCKMODE_SHARED)
+			{
+				RtlReleaseSRWLockShared(SRWLock);
+				NtYieldExecution();
+				RtlAcquireSRWLockShared(SRWLock);
+			}
+			else
+			{
+				RtlReleaseSRWLockExclusive(SRWLock);
+				NtYieldExecution();
+				RtlAcquireSRWLockExclusive(SRWLock);
+			}
+
+			break;
+		}
 
 		if (Flags& RTL_CONDITION_VARIABLE_LOCKMODE_SHARED)
 		{
@@ -1313,14 +1340,11 @@ RtlSleepConditionVariableSRW(
 
 		if (InterlockedBitTestAndReset((volatile LONG*)&StackWaitBlock.flag, 1))
 		{
-			Status = NtWaitForKeyedEvent(GlobalKeyedEventHandle, (PVOID)&StackWaitBlock, 0, dwMilliseconds);
-
-			if (Status == STATUS_TIMEOUT && RtlpWakeSingle(ConditionVariable, &StackWaitBlock) == FALSE)
-			{
-				SecondWaitWorkaroundNtWaitForKeyedEvent(GlobalKeyedEventHandle, (PVOID)&StackWaitBlock, 0, NULL);
-				Status = STATUS_SUCCESS;
-			}
+			Status = RtlpWaitForConditionVariable(ConditionVariable, &StackWaitBlock, dwMilliseconds);
 		}
+
+		if (StackWaitBlock.WakeEvent)
+			NtClose(StackWaitBlock.WakeEvent);
 
 		if (Flags& RTL_CONDITION_VARIABLE_LOCKMODE_SHARED)
 			RtlAcquireSRWLockShared(SRWLock);

@@ -1128,7 +1128,7 @@ typedef size_t SYNCSTATUS;
 void NTAPI RtlBackoff(USHORT* const pCount);
 void NTAPI RtlpInitSRWLock(PEB* pPEB);
 void NTAPI RtlpInitConditionVariable(PEB* pPeb);
-BOOL NTAPI RtlDllShutdownInProgress(VOID);
+BOOLEAN NTAPI RtlDllShutdownInProgress(VOID);
 
 HANDLE __fastcall GetGlobalKeyedEventHandle();
 
@@ -1199,11 +1199,9 @@ typedef struct __declspec(align(16)) _YY_CV_WAIT_BLOCK
 	volatile size_t    shareCount;
 	volatile size_t    flag;
 	volatile PRTL_SRWLOCK  SRWLock;
-	
-    // 以下成员YY-Thunks特有
 
-    // 唤醒此任务的线程Id
-    volatile size_t uWakeupThreadId;	
+	// Set for waits with a timeout only, see RtlpCreateConditionVariableWakeEvent
+	HANDLE WakeEvent;
 } YY_CV_WAIT_BLOCK;
 
 #if defined(_M_AMD64)
