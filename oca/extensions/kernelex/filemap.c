@@ -409,6 +409,11 @@ KernelexHookCreateFileMappingW(VOID)
     if (!hK32)
         return;
 
+    /* kernel32 forwards CreateFileMappingW to us, no hook is needed */
+    g_OrigCreateFileMappingW = (PFN_CreateFileMappingW)GetProcAddress(hK32, "CreateFileMappingWNative");
+    if (g_OrigCreateFileMappingW != NULL)
+        return;
+
     Target = (PBYTE)GetProcAddress(hK32, "CreateFileMappingW");
     if (!Target || Target == (PBYTE)CreateFileMappingW || Target == (PBYTE)CreateFileMappingWDetour)
         return;
