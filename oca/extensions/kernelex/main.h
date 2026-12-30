@@ -1375,6 +1375,13 @@ Basep8BitStringToStaticUnicodeString(
 	IN LPCSTR String
 );
 
+BOOLEAN
+WINAPI
+Basep8BitStringToDynamicUnicodeString(
+    OUT PUNICODE_STRING UnicodeString,
+    IN LPCSTR String
+);
+
 PWCHAR 
 FilenameA2W(
 	LPCSTR NameA, 

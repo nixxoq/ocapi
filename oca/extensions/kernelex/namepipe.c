@@ -22,6 +22,80 @@ Revision History:
 
 WINE_DEFAULT_DEBUG_CHANNEL(kernel32);
 
+typedef HANDLE (WINAPI *PFN_CreateNamedPipeW)(LPCWSTR, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, LPSECURITY_ATTRIBUTES);
+
+/* kernel32 without the CreateNamedPipeWNative export still has the native function under its own name */
+static PFN_CreateNamedPipeW
+GetNativeCreateNamedPipeW(VOID)
+{
+    static PFN_CreateNamedPipeW Native = NULL;
+
+    if (!Native)
+    {
+        HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
+
+        Native = (PFN_CreateNamedPipeW)GetProcAddress(Kernel32, "CreateNamedPipeWNative");
+        if (!Native)
+            Native = (PFN_CreateNamedPipeW)GetProcAddress(Kernel32, "CreateNamedPipeW");
+    }
+
+    return Native;
+}
+
+/*
+ * The native function ignores lpSecurityAttributes for some pipes, so
+ * bInheritHandle is lost and child processes get an invalid handle.
+ */
+HANDLE
+WINAPI
+CreateNamedPipeW(
+    LPCWSTR lpName,
+    DWORD dwOpenMode,
+    DWORD dwPipeMode,
+    DWORD nMaxInstances,
+    DWORD nOutBufferSize,
+    DWORD nInBufferSize,
+    DWORD nDefaultTimeOut,
+    LPSECURITY_ATTRIBUTES lpSecurityAttributes)
+{
+    HANDLE Pipe;
+
+    Pipe = GetNativeCreateNamedPipeW()(lpName, dwOpenMode, dwPipeMode, nMaxInstances,
+                                       nOutBufferSize, nInBufferSize, nDefaultTimeOut,
+                                       lpSecurityAttributes);
+
+    if (Pipe != INVALID_HANDLE_VALUE && lpSecurityAttributes && lpSecurityAttributes->bInheritHandle)
+        SetHandleInformation(Pipe, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+
+    return Pipe;
+}
+
+HANDLE
+WINAPI
+CreateNamedPipeA(
+    LPCSTR lpName,
+    DWORD dwOpenMode,
+    DWORD dwPipeMode,
+    DWORD nMaxInstances,
+    DWORD nOutBufferSize,
+    DWORD nInBufferSize,
+    DWORD nDefaultTimeOut,
+    LPSECURITY_ATTRIBUTES lpSecurityAttributes)
+{
+    UNICODE_STRING NameU;
+    HANDLE Pipe;
+
+    if (!Basep8BitStringToDynamicUnicodeString(&NameU, lpName))
+        return INVALID_HANDLE_VALUE;
+
+    Pipe = CreateNamedPipeW(NameU.Buffer, dwOpenMode, dwPipeMode, nMaxInstances,
+                            nOutBufferSize, nInBufferSize, nDefaultTimeOut,
+                            lpSecurityAttributes);
+
+    RtlFreeUnicodeString(&NameU);
+    return Pipe;
+}
+
 BOOL 
 WINAPI 
 GetNamedPipeAttribute(
