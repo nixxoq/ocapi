@@ -20,6 +20,7 @@
 #include <winbase.h>
 #include <sspi.h>
 #include <schannel.h>
+#include <intrin.h>
 #include <wine/debug.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(secur32);
@@ -75,6 +76,22 @@ static BOOL load_tls(void)
     return FALSE;
 }
 
+static void *add_protocols(void *auth_data, SCHANNEL_CRED *copy, void *caller)
+{
+    const SCHANNEL_CRED *cred = auth_data;
+    HMODULE wininet, module;
+
+    if (!cred || cred->dwVersion != SCHANNEL_CRED_VERSION) return auth_data;
+    if (!(cred->grbitEnabledProtocols & SP_PROT_TLS1_0_CLIENT)) return auth_data;
+    if (!(wininet = GetModuleHandleW(L"wininet.dll"))) return auth_data;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            caller, &module) || module != wininet) return auth_data;
+
+    *copy = *cred;
+    copy->grbitEnabledProtocols |= SP_PROT_TLS1_1_CLIENT | SP_PROT_TLS1_2_CLIENT;
+    return copy;
+}
+
 static BOOL want_tls(BOOL is_schannel, ULONG use, const void *auth_data)
 {
     const SCHANNEL_CRED *cred = auth_data;
@@ -100,10 +117,15 @@ SECURITY_STATUS WINAPI tls_AcquireCredentialsHandleW(LPWSTR principal, LPWSTR pa
     void *auth_data, SEC_GET_KEY_FN get_key, void *get_key_arg, PCredHandle cred, PTimeStamp expiry)
 {
     SECURITY_STATUS status;
+    SCHANNEL_CRED copy;
+    void *tls_data = auth_data;
+    BOOL is_schannel = package && (!lstrcmpiW(package, UNISP_NAME_W) || !lstrcmpiW(package, SCHANNEL_NAME_W));
 
-    if (package && want_tls(!lstrcmpiW(package, UNISP_NAME_W) || !lstrcmpiW(package, SCHANNEL_NAME_W), use, auth_data))
+    if (is_schannel) tls_data = add_protocols(auth_data, &copy, _ReturnAddress());
+
+    if (want_tls(is_schannel, use, tls_data))
     {
-        status = tls_tableW->AcquireCredentialsHandleW(principal, UNISP_NAME_W, use, logon_id, auth_data,
+        status = tls_tableW->AcquireCredentialsHandleW(principal, UNISP_NAME_W, use, logon_id, tls_data,
                                                        get_key, get_key_arg, cred, expiry);
         if (status == SEC_E_OK) cred->dwUpper = (ULONG_PTR)&tls_tag;
         if (status != SEC_E_UNSUPPORTED_FUNCTION) return status;
@@ -115,10 +137,15 @@ SECURITY_STATUS WINAPI tls_AcquireCredentialsHandleA(LPSTR principal, LPSTR pack
     void *auth_data, SEC_GET_KEY_FN get_key, void *get_key_arg, PCredHandle cred, PTimeStamp expiry)
 {
     SECURITY_STATUS status;
+    SCHANNEL_CRED copy;
+    void *tls_data = auth_data;
+    BOOL is_schannel = package && (!lstrcmpiA(package, UNISP_NAME_A) || !lstrcmpiA(package, SCHANNEL_NAME_A));
 
-    if (package && want_tls(!lstrcmpiA(package, UNISP_NAME_A) || !lstrcmpiA(package, SCHANNEL_NAME_A), use, auth_data))
+    if (is_schannel) tls_data = add_protocols(auth_data, &copy, _ReturnAddress());
+
+    if (want_tls(is_schannel, use, tls_data))
     {
-        status = tls_tableA->AcquireCredentialsHandleA(principal, UNISP_NAME_A, use, logon_id, auth_data,
+        status = tls_tableA->AcquireCredentialsHandleA(principal, UNISP_NAME_A, use, logon_id, tls_data,
                                                        get_key, get_key_arg, cred, expiry);
         if (status == SEC_E_OK) cred->dwUpper = (ULONG_PTR)&tls_tag;
         if (status != SEC_E_UNSUPPORTED_FUNCTION) return status;

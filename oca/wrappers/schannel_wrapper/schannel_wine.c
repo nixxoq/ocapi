@@ -1301,6 +1301,11 @@ SECURITY_STATUS SEC_ENTRY schan_QueryContextAttributesW(
             SecPkgContext_ConnectionInfo *info = buffer;
             return schan_imp_get_connection_info(ctx->session, info);
         }
+        case SECPKG_ATTR_CIPHER_INFO:
+        {
+            SecPkgContext_CipherInfo *info = buffer;
+            return schan_imp_get_cipher_info(ctx->session, info);
+        }
 
         default:
             FIXME("Unhandled attribute %#x\n", attribute);
@@ -1323,6 +1328,8 @@ SECURITY_STATUS SEC_ENTRY schan_QueryContextAttributesA(
         case SECPKG_ATTR_REMOTE_CERT_CONTEXT:
             return schan_QueryContextAttributesW(context_handle, attribute, buffer);
         case SECPKG_ATTR_CONNECTION_INFO:
+            return schan_QueryContextAttributesW(context_handle, attribute, buffer);
+        case SECPKG_ATTR_CIPHER_INFO: /* The strings are Unicode here too */
             return schan_QueryContextAttributesW(context_handle, attribute, buffer);
 
         default:
