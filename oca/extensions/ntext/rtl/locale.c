@@ -789,7 +789,7 @@ RtlCultureNameToLCID(
 	int i;
 	
 	for(i=0;i<LOCALE_TABLE_SIZE;i++){
-		if(wcscmp(String->Buffer, locale_table[i].localeName)==0){
+		if(_wcsicmp(String->Buffer, locale_table[i].localeName)==0){
 			*Lcid = locale_table[i].lcid;
 			return TRUE;
 		}
