@@ -396,8 +396,19 @@ ULONG WINAPI EtwEnumerateTraceGuids(
     return ERROR_SUCCESS;	
 }
 
-static ULONG RtlpUnloadEventTraceElementSize = sizeof(RTL_UNLOAD_EVENT_TRACE);
-static ULONG RtlpUnloadEventTraceElementCount = RTL_UNLOAD_EVENT_TRACE_NUMBER;
+/* Layout of the array in ntdll of NT 5.x, Vista and later have 64 entries and export RtlGetUnloadEventTraceEx */
+typedef struct _RTL_UNLOAD_EVENT_TRACE_NT5
+{
+    PVOID BaseAddress;
+    SIZE_T SizeOfImage;
+    ULONG Sequence;
+    ULONG TimeDateStamp;
+    ULONG CheckSum;
+    WCHAR ImageName[32];
+} RTL_UNLOAD_EVENT_TRACE_NT5;
+
+static ULONG RtlpUnloadEventTraceElementSize = sizeof(RTL_UNLOAD_EVENT_TRACE_NT5);
+static ULONG RtlpUnloadEventTraceElementCount = 16;
 
 VOID WINAPI RtlGetUnloadEventTraceEx(
   _Out_ PULONG *ElementSize,
