@@ -391,3 +391,63 @@ VirtualAlloc2(
 
         return VirtualAllocEx(TargetProcess, BaseAddress, Size, AllocationType, PageProtection);
 }
+
+BOOL
+WINAPI
+WriteProcessMemoryInternal(
+    _In_ HANDLE hProcess,
+    _In_ LPVOID lpBaseAddress,
+    _In_ LPCVOID lpBuffer,
+    _In_ SIZE_T nSize,
+    _Out_opt_ SIZE_T *lpNumberOfBytesWritten)
+{
+    PVOID Base = lpBaseAddress;
+    SIZE_T RegionSize = nSize;
+    SIZE_T Written = 0;
+    ULONG Protect, Dummy;
+    NTSTATUS Status;
+
+    Status = NtProtectVirtualMemory(hProcess, &Base, &RegionSize, PAGE_EXECUTE_READWRITE, &Protect);
+    if (!NT_SUCCESS(Status))
+    {
+        Base = lpBaseAddress;
+        RegionSize = nSize;
+        Status = NtProtectVirtualMemory(hProcess, &Base, &RegionSize, PAGE_READWRITE, &Protect);
+        if (!NT_SUCCESS(Status))
+        {
+            BaseSetLastNTError(Status);
+            return FALSE;
+        }
+    }
+
+    if (Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))
+    {
+        NtProtectVirtualMemory(hProcess, &Base, &RegionSize, Protect, &Dummy);
+        Status = NtWriteVirtualMemory(hProcess, lpBaseAddress, (PVOID)lpBuffer, nSize, &Written);
+    }
+    else if (Protect & (PAGE_NOACCESS | PAGE_READONLY))
+    {
+        NtProtectVirtualMemory(hProcess, &Base, &RegionSize, Protect, &Dummy);
+        BaseSetLastNTError(STATUS_ACCESS_VIOLATION);
+        return FALSE;
+    }
+    else
+    {
+        Status = NtWriteVirtualMemory(hProcess, lpBaseAddress, (PVOID)lpBuffer, nSize, &Written);
+        NtProtectVirtualMemory(hProcess, &Base, &RegionSize, Protect, &Dummy);
+        if (!NT_SUCCESS(Status))
+            Status = STATUS_ACCESS_VIOLATION;
+    }
+
+    if (lpNumberOfBytesWritten)
+        *lpNumberOfBytesWritten = Written;
+
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    NtFlushInstructionCache(hProcess, lpBaseAddress, nSize);
+    return TRUE;
+}

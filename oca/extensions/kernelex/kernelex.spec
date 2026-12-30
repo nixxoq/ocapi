@@ -903,7 +903,7 @@
 @ stdcall WritePrivateProfileStringW(wstr wstr wstr wstr)
 @ stdcall WritePrivateProfileStructA (str str ptr long str)
 @ stdcall WritePrivateProfileStructW(wstr wstr ptr long wstr)
-@ stdcall WriteProcessMemory(long ptr ptr long ptr)
+@ stdcall WriteProcessMemory(long ptr ptr long ptr) WriteProcessMemoryInternal
 @ stdcall WriteProfileSectionA(str str)
 @ stdcall WriteProfileSectionW(str str)
 @ stdcall WriteProfileStringA(str str str)
