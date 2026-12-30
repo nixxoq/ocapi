@@ -238,6 +238,7 @@ GetFileInformationByHandleEx(
 			cbMinBufferSize = sizeof(FILE_ID_BOTH_DIR_INFO);
 			bNtQueryDirectoryFile = TRUE;
 			RestartScan = TRUE;
+			break;
 		case FileIdBothDirectoryInfo:
 			NtFileInformationClass = FileIdBothDirectoryInformation;
 			cbMinBufferSize = sizeof(FILE_ID_BOTH_DIR_INFO);
@@ -249,6 +250,7 @@ GetFileInformationByHandleEx(
 			cbMinBufferSize = sizeof(FILE_FULL_DIR_INFO);
 			bNtQueryDirectoryFile = TRUE;
 			RestartScan = TRUE;
+			break;
 		case FileFullDirectoryInfo:
 			NtFileInformationClass = FileFullDirectoryInformation;
 			cbMinBufferSize = sizeof(FILE_FULL_DIR_INFO);
@@ -331,7 +333,7 @@ GetFileInformationByHandleEx(
 
 		if (STATUS_PENDING == Status)
 		{
-			if (WaitForSingleObjectEx(hFile, 0, FALSE) == WAIT_FAILED)
+			if (WaitForSingleObjectEx(hFile, INFINITE, FALSE) == WAIT_FAILED)
 			{
 				//WaitForSingleObjectEx会设置LastError
 				return FALSE;
