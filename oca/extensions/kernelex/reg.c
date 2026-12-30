@@ -282,7 +282,8 @@ static HKEY create_special_root_hkey( HKEY hkey, DWORD access )
         attr.Length = sizeof(attr);
         attr.RootDirectory = 0;
         attr.ObjectName = &name;
-        attr.Attributes = 0;
+        /* the name of the "\REGISTRY" object is case sensitive on NT 5.x */
+        attr.Attributes = OBJ_CASE_INSENSITIVE;
         attr.SecurityDescriptor = NULL;
         attr.SecurityQualityOfService = NULL;
         RtlInitUnicodeString( &name, root_key_names[idx] );
