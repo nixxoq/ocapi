@@ -248,3 +248,20 @@ UINT WINAPI MapVirtualKeyAHook(UINT uCode, UINT uMapType) {
 UINT WINAPI MapVirtualKeyWHook(UINT uCode, UINT uMapType) {
     return MapVirtualKeyExWHook(uCode, uMapType, NULL);
 }
+
+BOOL WINAPI IsGUIThreadHook(BOOL bConvert) {
+    if (bConvert && NtCurrentTeb()->Win32ThreadInfo == NULL)
+        GetForegroundWindow();
+
+#if defined(_M_IX86)
+    if (NtCurrentTeb()->WOW32Reserved != NULL)
+        return IsGUIThread(bConvert);
+#endif
+
+    if (NtCurrentTeb()->Win32ThreadInfo != NULL)
+        return TRUE;
+
+    if (bConvert)
+        UserSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return FALSE;
+}
