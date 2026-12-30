@@ -92,6 +92,12 @@ static DirectWriteCreation ResolveBackendFactory(LPCWSTR dllName)
     return api;
 }
 
+static VOID CALLBACK PreloadBackendApc(ULONG_PTR param)
+{
+    if (!g_backend_create_factory)
+        ResolveBackendFactory(L"dwritecore.dll");
+}
+
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD reason, LPVOID reserved)
 {
     switch (reason)
@@ -105,13 +111,19 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD reason, LPVOID reserved)
          * cannot open dwritecore.dll from disk. Pre-load dwritecore.dll here
          * while the process still has filesystem access.
          *
-         * Not when the executable imports dwrite.dll statically (reserved is
-         * not NULL then, e.g. Electron 22). Other static imports may not be
-         * initialized yet, so DllMain of a dependency of dwritecore.dll crashes.
-         * The loader then never initializes the rest of them, ucrtbase.dll too.
+         * When the executable imports dwrite.dll statically (reserved is not
+         * NULL then, e.g. Electron) other static imports may not be initialized
+         * yet, so DllMain of a dependency of dwritecore.dll crashes. Queue an APC
+         * to the initial thread instead: it runs when the loader has initialized
+         * everything, but before the entry point, so before the lockdown too.
          */
-        if (!reserved && ShouldUseDWriteCore())
-            ResolveBackendFactory(L"dwritecore.dll");
+        if (ShouldUseDWriteCore())
+        {
+            if (!reserved)
+                ResolveBackendFactory(L"dwritecore.dll");
+            else
+                QueueUserAPC(PreloadBackendApc, GetCurrentThread(), 0);
+        }
         break;
     case DLL_PROCESS_DETACH:
         break;
