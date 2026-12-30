@@ -480,7 +480,12 @@ ShadowCommitRangeLocked(
             SIZE_T NativeSize = (SIZE_T)(SubEnd - SubStart);
 
             if (!ShadowBitmapGet(Region, c))
+            {
+                /* The kernel accepts MEM_RESET for reserved pages, there is nothing to discard */
+                if ((AllocationType & MEM_RESET) != 0)
+                    continue;
                 return STATUS_NOT_COMMITTED;
+            }
 
             Status = NtAllocateVirtualMemory(NtCurrentProcess(),
                                                       &NativeBase,
