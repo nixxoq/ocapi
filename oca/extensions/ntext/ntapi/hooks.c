@@ -924,8 +924,9 @@ NtQueryInformationTokenInternal(
             if (retlen) *retlen = required;
             if (!tokeninfo || tokeninfolength < required)
                 return STATUS_BUFFER_TOO_SMALL;
-            *(TOKEN_ELEVATION_TYPE *)tokeninfo = IsTokenAdminEnabled(token) ?
-                TokenElevationTypeFull : TokenElevationTypeDefault;
+            /* Full and Limited mean one half of a UAC token pair. There is no UAC
+               here, so administrators get Default too, as with UAC turned off */
+            *(TOKEN_ELEVATION_TYPE *)tokeninfo = TokenElevationTypeDefault;
             return STATUS_SUCCESS;
         }
 
