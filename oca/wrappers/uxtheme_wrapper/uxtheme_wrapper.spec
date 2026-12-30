@@ -99,6 +99,7 @@
 
 #Hooks
 92 stdcall OpenThemeData(ptr wstr) OpenThemeDataInternal
+@ stdcall OpenThemeDataNative(ptr wstr) uxthemebase.OpenThemeData
 
 #Vista Functions
 @ stdcall BeginBufferedAnimation(ptr ptr ptr long ptr ptr ptr ptr)

@@ -15,5 +15,7 @@ set(baseaddress_uxtheme_wrapper     0x6aac0000)
 add_library(uxtheme_wrapper SHARED ${SOURCE})
 set_module_type(uxtheme_wrapper win32dll ENTRYPOINT 0)
 target_link_libraries(uxtheme_wrapper wine)
-add_importlibs(uxtheme_wrapper user32 advapi32 gdi32 kernel32 ntdll uxthemebase)
+add_importlibs(uxtheme_wrapper user32 advapi32 gdi32 kernel32 ntdll)
+# DllMain of the native library needs win32k and fails in sandboxed processes, load it on first use
+add_delay_importlibs(uxtheme_wrapper uxthemebase)
 add_cd_file(TARGET uxtheme_wrapper DESTINATION reactos/system32 FOR all)
