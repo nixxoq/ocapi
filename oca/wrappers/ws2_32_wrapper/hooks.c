@@ -227,11 +227,26 @@ setsockoptInternal(
 	return setsockopt(s, level, optname, optval, optlen);
 }
 
+BOOL WINAPI SetFileCompletionNotificationModes(HANDLE FileHandle, UCHAR Flags);
+
 INT WINAPI getsockoptInternal(SOCKET s, int level, int optname, char *optval, int *optlen) {
+    INT res;
+
     // Unity 6 games require this hook for network connectivity.
     if (level == IPPROTO_IPV6 && optname == IPV6_V6ONLY) {
         *(PDWORD)optval = TRUE; // no dual-stack support :(
         return 0;
     }
-    return getsockopt(s, level, optname, optval, optlen);
+    res = getsockopt(s, level, optname, optval, optlen);
+
+    if (res == 0 && level == SOL_SOCKET && optname == SO_PROTOCOL_INFOW &&
+        *optlen >= sizeof(WSAPROTOCOL_INFOW)) {
+        DWORD LastError = GetLastError();
+
+        if (!SetFileCompletionNotificationModes((HANDLE)s, 0))
+            ((LPWSAPROTOCOL_INFOW)optval)->dwServiceFlags1 &= ~XP1_IFS_HANDLES;
+        SetLastError(LastError);
+    }
+
+    return res;
 }

@@ -97,7 +97,7 @@ SetFileCompletionNotificationModes(IN HANDLE FileHandle,
          * Rust polling/wepoll (e.g. ADB's ZeroConfigDriver). Never fake success
          * when FILE_SKIP_COMPLETION_PORT_ON_SUCCESS is requested.
          */
-        if ((Flags & FILE_SKIP_COMPLETION_PORT_ON_SUCCESS) == 0 &&
+        if (Flags == FILE_SKIP_SET_EVENT_ON_HANDLE &&
             (Status == STATUS_NOT_IMPLEMENTED ||
              Status == STATUS_INVALID_DEVICE_REQUEST ||
              Status == STATUS_INVALID_INFO_CLASS ||
