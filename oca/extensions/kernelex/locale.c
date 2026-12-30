@@ -1556,6 +1556,20 @@ INT WINAPI GetLocaleInfoInternalW( LCID lcid, LCTYPE lctype, LPWSTR buffer, INT 
     return ret;
 }
 
+/* Locale names are case insensitive, .NET passes them in lower case */
+static const LOCALE_LCID *find_locale_by_name( LPCWSTR name )
+{
+	int i;
+
+	for(i=0;i<LOCALE_TABLE_SIZE;i++){
+		if(_wcsicmp(name, LocaleTable[i].localeName)==0){
+			return &LocaleTable[i];
+		}
+	}
+
+	return NULL;
+}
+
 /***********************************************************************
  *           LocaleNameToLCID  (KERNEL32.@)
  */
@@ -1566,16 +1580,14 @@ LocaleNameToLCID(
 	DWORD flags 
 )
 {
-    int i;
+    const LOCALE_LCID *entry;
 
     if (name == LOCALE_NAME_USER_DEFAULT)
         return GetUserDefaultLCID();
 
-	for(i=0;i<LOCALE_TABLE_SIZE;i++){
-		if(wcscmp(name, LocaleTable[i].localeName)==0){
-			return LocaleTable[i].lcid;
-		}
-	}
+	entry = find_locale_by_name(name);
+	if (entry)
+		return entry->lcid;
 	
     return GetSystemDefaultLCID();
 }
@@ -1976,18 +1988,10 @@ IsValidLocaleName(
 	LPCWSTR locale 
 )
 {
-	int i;
-	
     if (!locale)
         return FALSE;
 
-	for(i=0;i<LOCALE_TABLE_SIZE;i++){
-		if(wcscmp(locale, LocaleTable[i].localeName)==0){
-			return TRUE;
-		}
-	}	
-
-    return FALSE;
+    return find_locale_by_name(locale) != NULL;
 }
 
 /***********************************************************************
@@ -3315,7 +3319,8 @@ FindNLSStringEx(
           version_info, reserved, sort_handle);
 
     if (version_info != NULL || reserved != NULL || sort_handle != 0 ||
-        !IsValidLocaleName(localename) || src == NULL || src_size == 0 ||
+        (localename != LOCALE_NAME_USER_DEFAULT && !IsValidLocaleName(localename)) ||
+        src == NULL || src_size == 0 ||
         src_size < -1 || value == NULL || value_size == 0 || value_size < -1)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
